@@ -25,6 +25,17 @@ wall nearest you (for example `77c46083_6.jpg`) and its size. Save a straight-on
 under that name in `NewportDrive/Assets/Resources/Facades/` and rebuild; it replaces the generated
 siding on that wall. Walls without a photo keep the generated look.
 
+## Placeholder facades and road surface from Mapillary
+
+`tools/map/fetch_facades.py` matches Mapillary street-level photos to walls using each
+photo's reconstructed camera pose, warps the wall out of the best photo and writes it to
+`NewportDrive/Assets/Resources/Facades/<building>_<wall>.jpg` (the same slots your own
+photos go in; replace or delete any file). Photo positions are only good to a few metres,
+so crops are rough and anything that looks like lawn, sky or bare road is discarded.
+`tools/map/make_asphalt.py` turns VTrans pavement-survey scans into the asphalt grain
+used on every road. Both need a Mapillary access token available to `curl` for
+`graph.mapillary.com`. Mapillary imagery is CC BY-SA 4.0; see `Facades/credits.txt`.
+
 ## Controls
 
 Click to capture the mouse · WASD move/drive · Shift run · Space jump/handbrake · F enter/exit car ·

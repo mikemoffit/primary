@@ -365,7 +365,7 @@ HS, HO = 50.0, 100.0
 (np.clip((H + HO) * HS, 0, 65535).astype("<u2")).tofile(os.path.join(OUT, "heights.bytes"))
 meta = {"place": "Newport, Vermont", "originLat": LAT0, "originLon": LON0, "xmin": XMIN, "zmin": ZMIN, "xmax": XMAX, "zmax": ZMAX,
         "cell": CELL, "gw": GW, "gh": GH, "heightScale": HS, "heightOffset": HO, "lakeLevel": LAKE,
-        "attribution": "Map data (c) OpenStreetMap contributors, Overture Maps Foundation. Elevation: USGS 3DEP via Mapzen terrain tiles. Aerial imagery: Vermont Center for Geographic Information."}
+        "attribution": "Map data (c) OpenStreetMap contributors, Overture Maps Foundation. Elevation: USGS 3DEP via Mapzen terrain tiles. Aerial imagery: Vermont Center for Geographic Information. Street photos and pavement scans: Mapillary contributors incl. VTrans, CC BY-SA."}
 data = {"meta": meta, "roads": roads, "nodes": nodes, "rails": rails_out, "buildings": buildings,
         "paths": [{"name": n, "cls": c, "width": w, "pts": [round(v, 2) for xz in ln.coords for v in xz]} for ln, w, n, c in paths],
         "trees": tree(~pine), "pines": tree(pine), "piers": piers, "poles": pts_of(("power_pole", "power_tower")),

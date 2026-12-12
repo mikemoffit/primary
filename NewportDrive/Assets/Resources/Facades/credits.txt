@@ -1,0 +1,2 @@
+Facade photos are crops of Mapillary street-level images (https://www.mapillary.com), licensed CC BY-SA 4.0.
+Contributors: vtrans_row (138 photos), jacklehoullier (4 photos)

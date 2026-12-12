@@ -59,18 +59,21 @@ namespace Newport
         // Four vertical strips: marked asphalt, plain asphalt, gravel, railway ties.
         static Texture2D MakeRoadTexture()
         {
-            const int W = 512, H = 256, SW = 128;
+            const int K = 2, W = 512 * K, H = 256 * K, SW = 128 * K;
+            // surface grain cut from real pavement-survey scans of Newport's roads (tools/map/make_asphalt.py)
+            TextAsset grainAsset = Resources.Load<TextAsset>("Map/asphalt");
+            byte[] grain = grainAsset != null && grainAsset.bytes.Length == 65536 ? grainAsset.bytes : null;
             var p = new Color32[W * H];
             var rnd = new System.Random(5);
             for (int y = 0; y < H; y++)
                 for (int x = 0; x < W; x++)
                 {
-                    int s = x / SW, lx = x % SW;
+                    int s = x / SW, lx = (x % SW) / K;
                     float n = (float)rnd.NextDouble();
                     Color c;
                     if (s <= 1)
                     {
-                        float g = 0.25f + n * 0.05f;
+                        float g = grain != null ? 0.26f * (0.62f + 0.76f * grain[(y & 255) * 256 + (x & 255)] / 255f) : 0.25f + n * 0.05f;
                         c = new Color(g, g, g + 0.01f);
                         if (s == 0)
                         {
@@ -82,7 +85,7 @@ namespace Newport
                     else
                     {
                         float g = 0.4f + n * 0.08f; c = new Color(g, g * 0.95f, g * 0.88f);
-                        if (y % 32 < 12 && lx > 18 && lx < 110) c = new Color(0.3f, 0.22f, 0.16f);
+                        if (y / K % 32 < 12 && lx > 18 && lx < 110) c = new Color(0.3f, 0.22f, 0.16f);
                         if ((lx >= 36 && lx < 41) || (lx >= 87 && lx < 92)) c = new Color(0.52f, 0.5f, 0.5f);
                     }
                     p[y * W + x] = c;

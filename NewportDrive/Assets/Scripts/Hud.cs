@@ -48,7 +48,7 @@ namespace Newport
             speed = Label("Speed", t, new Vector2(1, 0), new Vector2(-24, 24), new Vector2(300, 60), 44, TextAnchor.LowerRight);
             prompt = Label("Prompt", t, new Vector2(0.5f, 0), new Vector2(0, 120), new Vector2(800, 30), 20, TextAnchor.MiddleCenter);
             slot = Label("Photo slot", t, new Vector2(0, 1), new Vector2(20, -16), new Vector2(900, 60), 18, TextAnchor.UpperLeft);
-            Text att = Label("Attribution", t, new Vector2(1, 1), new Vector2(-10, -6), new Vector2(760, 18), 11, TextAnchor.UpperRight);
+            Text att = Label("Attribution", t, new Vector2(1, 1), new Vector2(-10, -6), new Vector2(1250, 18), 11, TextAnchor.UpperRight);
             att.text = World.M.attribution; att.color = new Color(1, 1, 1, 0.6f);
 
             help = Panel("Help", t, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(560, 430), new Color(0, 0, 0, 0.8f)).gameObject;
