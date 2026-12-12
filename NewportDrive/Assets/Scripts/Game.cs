@@ -32,7 +32,7 @@ namespace Newport
             hud = Hud.Create();
             Camera cam = Camera.main;
             if (cam == null) { cam = new GameObject("Main Camera") { tag = "MainCamera" }.AddComponent<Camera>(); cam.gameObject.AddComponent<AudioListener>(); }
-            cam.nearClipPlane = 0.3f; cam.farClipPlane = 5000f; cam.fieldOfView = 62f;
+            cam.nearClipPlane = 0.15f; cam.farClipPlane = 5000f; cam.fieldOfView = 62f;
             cam.transform.SetPositionAndRotation(new Vector3(0, 400, -600), Quaternion.Euler(30, 0, 0));
             // the web player ships without the post-processing shaders, and a camera that asks for them draws nothing
             cam.GetUniversalAdditionalCameraData().renderPostProcessing = false;
