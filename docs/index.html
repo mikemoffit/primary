@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Newport Drive</title>
+<meta name="claude:search" content="Newport Drive is a 3D open-world sandbox built in Unity where you walk and drive around a to-scale model of Newport, Vermont, generated from open map, lidar and aerial data. Use WASD to move, F to get in a car, M for the town map. It shows a third-person view of streets, buildings, trees and the lake with a minimap and street names.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; background: #14181d; overflow: hidden; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #e8ecef; }
+  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; outline: none; background: #14181d; }
+  #load { position: fixed; inset: 0; display: grid; place-content: center; gap: 14px; text-align: center; padding: 24px; }
+  #load h1 { margin: 0; font-size: 28px; font-weight: 600; letter-spacing: 0.01em; text-wrap: balance; }
+  #load p { margin: 0; color: #9fb0bd; font-size: 14px; }
+  #bar { width: min(320px, 70vw); height: 6px; border-radius: 3px; background: #2a323a; margin: 6px auto 0; overflow: hidden; }
+  #fill { height: 100%; width: 0; background: #7fc4e8; transition: width .2s; }
+  #msg { min-height: 1.2em; }
+  #fs { position: fixed; left: 12px; top: 12px; padding: 8px 12px; border: 1px solid #ffffff55; border-radius: 6px; background: #00000066; color: #fff; font: inherit; font-size: 13px; cursor: pointer; display: none; }
+</style>
+</head>
+<body>
+<canvas id="game" tabindex="-1"></canvas>
+<div id="load">
+  <h1>Newport Drive</h1>
+  <p>Newport, Vermont — walk and drive the real street map</p>
+  <div id="bar"><div id="fill"></div></div>
+  <p id="msg">Loading about 80 MB…</p>
+</div>
+<button id="fs" type="button">Fullscreen</button>
+<script>
+(function () {
+  var DATA = "Build/web.data.unityweb";
+  var canvas = document.getElementById("game"), msg = document.getElementById("msg"), fill = document.getElementById("fill");
+  var config = {
+    arguments: [],
+    dataUrl: DATA,
+    frameworkUrl: "Build/web.framework.js.unityweb",
+    codeUrl: "Build/web.wasm.unityweb",
+    streamingAssetsUrl: "StreamingAssets",
+    companyName: "Newport Drive", productName: "Newport Drive", productVersion: "0.1.0",
+    showBanner: function (m, type) { if (type === "error") msg.textContent = String(m).replace(/<[^>]*>/g, ""); }
+  };
+  var s = document.createElement("script");
+  s.src = "Build/web.loader.js";
+  s.onerror = function () { msg.textContent = "The game files could not be loaded."; };
+  s.onload = function () {
+    createUnityInstance(canvas, config, function (p) { fill.style.width = Math.round(p * 100) + "%"; })
+      .then(function (inst) {
+        document.getElementById("load").style.display = "none";
+        var fs = document.getElementById("fs");
+        fs.style.display = "block";
+        fs.onclick = function () { try { inst.SetFullscreen(1); } catch (e) {} canvas.focus(); };
+        canvas.focus();
+      })
+      .catch(function (e) { msg.textContent = "Could not start: " + e; });
+  };
+  document.body.appendChild(s);
+})();
+</script>
+</body>
+</html>
