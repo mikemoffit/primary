@@ -5,7 +5,7 @@ namespace Newport
     /// <summary>One generated texture holding every wall, roof and flat colour used by buildings, cars and props.</summary>
     public static class Atlas
     {
-        public const int N = 8, Px = 64;
+        public const int N = 8, Rows = 9, Px = 64;
         public static Texture2D Tex;
         static Color32[] px;
 
@@ -33,20 +33,20 @@ namespace Newport
 
         static Color C(int r, int g, int b) { return new Color(r / 255f, g / 255f, b / 255f); }
 
-        public static Vector2 Solid(Flat f) { int i = (int)f; return new Vector2((i % N + 0.5f) / N, (5 + i / N + 0.5f) / N); }
-        public static Vector2 RoofUV(int style) { return new Vector2((style % N + 0.5f) / N, 4.5f / N); }
+        public static Vector2 Solid(Flat f) { int i = (int)f; return new Vector2((i % N + 0.5f) / N, (5 + i / N + 0.5f) / Rows); }
+        public static Vector2 RoofUV(int style) { return new Vector2((style % N + 0.5f) / N, 4.5f / Rows); }
 
         /// <summary>UV corners (bl, br, tr, tl) of a tile, inset so neighbours do not bleed in.</summary>
         public static void Tile(int col, int row, out Vector2 bl, out Vector2 br, out Vector2 tr, out Vector2 tl)
         {
-            float i = 2.5f / (N * Px), x0 = (float)col / N + i, x1 = (col + 1f) / N - i, y0 = (float)row / N + i, y1 = (row + 1f) / N - i;
+            float i = 2.5f / (N * Px), j = 2.5f / (Rows * Px), x0 = (float)col / N + i, x1 = (col + 1f) / N - i, y0 = (float)row / Rows + j, y1 = (row + 1f) / Rows - j;
             bl = new Vector2(x0, y0); br = new Vector2(x1, y0); tr = new Vector2(x1, y1); tl = new Vector2(x0, y1);
         }
 
         public static void Build()
         {
-            int S = N * Px;
-            px = new Color32[S * S];
+            int S = N * Px, SH = Rows * Px;
+            px = new Color32[S * SH];
             for (int c = 0; c < N; c++)
             {
                 Color h = House[c];
@@ -65,7 +65,7 @@ namespace Newport
                 Seams(c, 4, Roof[c]);
             }
             for (int i = 0; i < Flats.Length; i++) Fill(i % N, 5 + i / N, 0, 0, Px, Px, Flats[i]);
-            Tex = new Texture2D(S, S, TextureFormat.RGBA32, 4, false) { name = "Atlas", filterMode = FilterMode.Trilinear, anisoLevel = 4, wrapMode = TextureWrapMode.Clamp };
+            Tex = new Texture2D(S, SH, TextureFormat.RGBA32, 4, false) { name = "Atlas", filterMode = FilterMode.Trilinear, anisoLevel = 4, wrapMode = TextureWrapMode.Clamp };
             Tex.SetPixels32(px);
             Tex.Apply(true, true);
             px = null;
