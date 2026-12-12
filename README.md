@@ -36,6 +36,13 @@ P photo slots · H help.
 In the Editor: **Newport ▸ Build for web** (output in `NewportDrive/Build/web`), or headless:
 `Unity -batchmode -projectPath NewportDrive -executeMethod Newport.EditorTools.NewportSetup.BuildWeb`.
 
+## Playing it from a website
+
+`docs/` holds a ready-to-serve copy of the web build (refresh it by copying
+`NewportDrive/Build/web/Build/` over `docs/Build/` after a new build). To host it
+with GitHub Pages: repository Settings → Pages → "Deploy from a branch", pick the
+branch and the `/docs` folder. Any static web host works the same way.
+
 ## Data credits
 
 Map data © OpenStreetMap contributors and Overture Maps Foundation (ODbL / CDLA).
