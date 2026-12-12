@@ -19,6 +19,9 @@ lat = lambda z: meta["originLat"] + z / MLAT
 T, SUB, N = 4096, 2048, 2
 dx, dz = (meta["xmax"] - meta["xmin"]) / N, (meta["zmax"] - meta["zmin"]) / N
 
+# the server stretches the bbox to the pixel aspect ratio, so ask for pixels that are square in degrees and resample
+WW = int(round(SUB * (dx / MLON) / (dz / MLAT)))
+
 for ix in range(N):
     for iz in range(N):
         tile = Image.new("RGB", (T, T))
@@ -26,8 +29,8 @@ for ix in range(N):
             for sz in range(T // SUB):
                 x0 = meta["xmin"] + ix * dx + sx * dx * SUB / T; z0 = meta["zmin"] + iz * dz + sz * dz * SUB / T
                 q = {"bbox": f"{lon(x0)},{lat(z0)},{lon(x0 + dx * SUB / T)},{lat(z0 + dz * SUB / T)}", "bboxSR": 4326, "imageSR": 4326,
-                     "size": f"{SUB},{SUB}", "format": "jpgpng", "interpolation": "RSP_BilinearInterpolation", "f": "image"}
+                     "size": f"{WW},{SUB}", "format": "jpgpng", "interpolation": "RSP_BilinearInterpolation", "f": "image"}
                 data = subprocess.run(["curl", "-sf", "-m", "180", URL + "?" + urllib.parse.urlencode(q)], check=True, capture_output=True).stdout
-                tile.paste(Image.open(io.BytesIO(data)).convert("RGB"), (sx * SUB, T - (sz + 1) * SUB))
+                tile.paste(Image.open(io.BytesIO(data)).convert("RGB").resize((SUB, SUB), Image.LANCZOS), (sx * SUB, T - (sz + 1) * SUB))
         tile.save(os.path.join(OUT, f"aerial_{ix}_{iz}.jpg"), quality=86)
         print("tile", ix, iz, flush=True)

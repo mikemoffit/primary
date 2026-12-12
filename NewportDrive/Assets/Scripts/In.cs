@@ -60,6 +60,9 @@ namespace Newport
         public static bool Map { get { return (K != null && K.mKey.wasPressedThisFrame) || (G != null && G.startButton.wasPressedThisFrame); } }
         public static bool CameraNext { get { return (K != null && K.vKey.wasPressedThisFrame) || (G != null && G.rightStickButton.wasPressedThisFrame); } }
         public static bool Aim { get { return (Ms != null && Ms.rightButton.isPressed && Cursor.lockState == CursorLockMode.Locked) || (G != null && G.leftTrigger.ReadValue() > 0.4f); } }
+        public static bool Crouch { get { return (K != null && K.cKey.wasPressedThisFrame) || (G != null && G.buttonEast.wasPressedThisFrame); } }
+        public static bool WalkToggle { get { return K != null && K.zKey.wasPressedThisFrame; } }
+        public static bool SwapShoulder { get { return (K != null && K.qKey.wasPressedThisFrame) || (G != null && G.dpad.left.wasPressedThisFrame); } }
         public static bool Ground { get { return K != null && K.gKey.wasPressedThisFrame; } }
         public static bool Photo { get { return K != null && K.pKey.wasPressedThisFrame; } }
         public static bool Help { get { return K != null && K.hKey.wasPressedThisFrame; } }

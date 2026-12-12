@@ -25,10 +25,13 @@ def grab(service):
         for c0 in range(0, W, STRIP):
             h, w = min(STRIP, H - r0), min(STRIP, W - c0)
             x0, z0 = meta["xmin"] + c0, meta["zmin"] + r0
-            q = {"bbox": f"{lon(x0)},{lat(z0)},{lon(x0 + w)},{lat(z0 + h)}", "bboxSR": 4326, "imageSR": 4326, "size": f"{w},{h}",
+            # the server stretches the bbox to the pixel aspect ratio, so ask for pixels that are square in degrees
+            # (wider than the 1 m grid) and resample to the grid afterwards
+            ww = int(round(w * MLAT / MLON))
+            q = {"bbox": f"{lon(x0)},{lat(z0)},{lon(x0 + w)},{lat(z0 + h)}", "bboxSR": 4326, "imageSR": 4326, "size": f"{ww},{h}",
                  "format": "tiff", "pixelType": "F32", "interpolation": "RSP_BilinearInterpolation", "f": "image"}
             data = subprocess.run(["curl", "-sf", "-m", "300", BASE % service + "?" + urllib.parse.urlencode(q)], check=True, capture_output=True).stdout
-            out[r0:r0 + h, c0:c0 + w] = np.array(Image.open(io.BytesIO(data)), np.float32)[::-1]
+            out[r0:r0 + h, c0:c0 + w] = np.array(Image.open(io.BytesIO(data)).convert('F').resize((w, h), Image.BILINEAR), np.float32)[::-1]
             print(service[9:17], r0, c0, flush=True)
     return out
 

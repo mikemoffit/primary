@@ -52,9 +52,17 @@ namespace Newport
             yield return null;
             Physics.SyncTransforms();
 
+            Clouds.Build();
             Spawn();
             hud.Build();
+            ShowHud(false);      // the opening shot is clean; FollowCamera turns the HUD on when it lands
             Ready = true;
+        }
+
+        public void ShowHud(bool on)
+        {
+            var canvas = hud != null ? hud.GetComponentInParent<Canvas>() : null;
+            if (canvas != null) canvas.enabled = on;
         }
 
         void Sky()
@@ -135,7 +143,7 @@ namespace Newport
 
         void Update()
         {
-            if (!Ready) return;
+            if (!Ready || FollowCamera.InIntro) return;
             if (In.Help) hud.ToggleHelp();
             if (In.Ground) WorldBuilder.ToggleGround();
             if (In.Photo) hud.PhotoMode = !hud.PhotoMode;

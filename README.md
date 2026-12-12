@@ -38,9 +38,19 @@ used on every road. Both need a Mapillary access token available to `curl` for
 
 ## Controls
 
-Click to capture the mouse · WASD move/drive · Shift run · Space jump/handbrake · F enter/exit car ·
-R put car back on the road · M town map (click to travel) · G aerial photo / drawn map ground ·
-P photo slots · H help.
+Click to capture the mouse · WASD move/drive · Shift run · Z walk/jog · C crouch · Space jump/handbrake ·
+F enter/exit car · R put car back on the road · M town map (click to travel) · V or scroll: camera
+near/medium/far · right mouse: aim view (Q swaps shoulder) · [ ] mouse-look speed ·
+G aerial photo / drawn map ground · P photo slots · H help.
+
+The level opens on a balloon-camera shot looking straight down on about a square mile, then drops to
+the player; any click or key skips it.
+
+## Player character
+
+`NewportDrive/Assets/CharacterKit` is the rigged, animated player model. **Newport ▸ Build player prefab**
+(run automatically by Configure and the web build) copies it to `Assets/Resources/Player` with URP
+materials; without it the game falls back to a simple block figure.
 
 ## Building for the web
 
