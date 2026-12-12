@@ -25,6 +25,15 @@ wall nearest you (for example `77c46083_6.jpg`) and its size. Save a straight-on
 under that name in `NewportDrive/Assets/Resources/Facades/` and rebuild; it replaces the generated
 siding on that wall. Walls without a photo keep the generated look.
 
+## Trees
+
+Each of the ~33,500 trees is a lidar canopy peak: `tools/map/build_map.py` records its
+position, height and crown radius, and uses the aerial photo to tell evergreens from
+broadleaf trees. `tools/map/make_trees.py` paints the tree atlas (maple, a generic
+broadleaf, birch, pine, spruce) with no downloaded models. In game, `Trees.cs` builds
+full 3D trees (bark trunk plus leaf cards, casting shadows) within about 120 m of the
+camera and flat cutouts of the same trees beyond that.
+
 ## Placeholder facades and road surface from Mapillary
 
 `tools/map/fetch_facades.py` matches Mapillary street-level photos to walls using each

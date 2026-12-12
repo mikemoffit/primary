@@ -326,17 +326,33 @@ if NDSM is not None:
             im = np.asarray(Image.open(os.path.join(RAW, f"aerial_{t % 2}_{t // 2}.jpg")).convert("RGB"), np.float32)[::-1]
             u = (tx - XMIN) / (XMAX - XMIN) * 2 - t % 2; v = (tz_ - ZMIN) / (ZMAX - ZMIN) * 2 - t // 2
             inside = (u >= 0) & (u < 1) & (v >= 0) & (v < 1)
-            px = im[(v[inside] * im.shape[0]).astype(int), (u[inside] * im.shape[1]).astype(int)]
-            pine[inside] = (px[:, 1] > px[:, 0] * 1.04) & (px[:, 1] > px[:, 2] * 1.04)
+            vi = np.clip((v[inside] * im.shape[0]).astype(int), 2, im.shape[0] - 3); ui = np.clip((u[inside] * im.shape[1]).astype(int), 2, im.shape[1] - 3)
+            px = np.mean([im[vi + dy, ui + dx] for dy in (-2, 0, 2) for dx in (-2, 0, 2)], axis=0)
+            # in the leaf-off photo conifers are the dark crowns that are not browner than they are green
+            pine[inside] = (px.mean(1) < 76) & (px[:, 1] >= px[:, 0] * 0.99)
     except FileNotFoundError:
         pine = rng.random(len(tx)) < 0.35
     in_forest = forest_m[np.clip(((tz_ - ZMIN) / (ZMAX - ZMIN) * TEX).astype(int), 0, TEX - 1), np.clip(((tx - XMIN) / (XMAX - XMIN) * TEX).astype(int), 0, TEX - 1)]
     CAP = 42000
     drop = in_forest & (rng.random(len(tx)) > max(0.0, (CAP - (~in_forest).sum())) / max(1, in_forest.sum()))
     tx, tz_, ht, pine = tx[~drop], tz_[~drop], ht[~drop], pine[~drop]
-    scale = np.where(pine, ht / 9.8, ht / 8.4)
+    # crown radius: how much canopy around the peak stays above 60% of its height
+    rz, cx_ = (tz_ - ZMIN).astype(int), (tx - XMIN).astype(int)
+    crown = np.zeros(len(tx), np.float32); K = 8
+    pad = np.pad(can, K, mode="constant")
+    yy, xx = np.mgrid[-K:K + 1, -K:K + 1]; disc = (yy * yy + xx * xx) <= K * K
+    for i in range(len(tx)):
+        win = pad[rz[i]:rz[i] + 2 * K + 1, cx_[i]:cx_[i] + 2 * K + 1]
+        crown[i] = math.sqrt(float(((win > can[rz[i], cx_[i]] * 0.6) & disc).sum()) / math.pi)
+    # in closed canopy that fills the window, so a crown is also no wider than the gap to its neighbours allows
+    from scipy.spatial import cKDTree
+    nn = cKDTree(np.c_[tx, tz_]).query(np.c_[tx, tz_], k=3)[0]
+    crown = np.clip(np.minimum(crown * 1.15, nn[:, 1:].mean(1) * 0.62), 1.0, 8.0)
+    scale = ht
     print(f"lidar trees {len(tx)} ({int(pine.sum())} evergreen), town {int((~in_forest[~drop]).sum())}")
-tree = lambda m: [round(float(v), 1) for t in zip(tx[m], tz_[m], scale[m]) for v in t]
+if NDSM is None: scale, crown = scale * 9.0, scale * 2.6      # no lidar: plausible sizes
+# x, z, height, crown radius
+tree = lambda m: [round(float(v), 1) for t in zip(tx[m], tz_[m], scale[m], crown[m]) for v in t]
 
 # ---------------------------------------------------------------- props + places
 piers = []

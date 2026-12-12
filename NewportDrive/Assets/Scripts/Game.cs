@@ -49,6 +49,7 @@ namespace Newport
             WorldBuilder.Buildings();
             hud.Status("Planting trees…"); yield return null;
             WorldBuilder.Trees(); WorldBuilder.Props();
+            Trees.Build(null);
             yield return null;
             Physics.SyncTransforms();
 

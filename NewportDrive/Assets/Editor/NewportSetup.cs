@@ -75,7 +75,7 @@ namespace Newport.EditorTools
             foreach (string guid in AssetDatabase.FindAssets("t:Texture2D", new[] { "Assets/Resources/Map" }))
             {
                 var ti = AssetImporter.GetAtPath(AssetDatabase.GUIDToAssetPath(guid)) as TextureImporter;
-                if (ti == null || (ti.maxTextureSize == 4096 && ti.wrapMode == TextureWrapMode.Clamp)) continue;
+                if (ti == null || ti.assetPath.EndsWith("trees.png") || (ti.maxTextureSize == 4096 && ti.wrapMode == TextureWrapMode.Clamp)) continue;
                 ti.maxTextureSize = 4096; ti.wrapMode = TextureWrapMode.Clamp; ti.anisoLevel = 8; ti.mipmapEnabled = true;
                 ti.textureCompression = TextureImporterCompression.Compressed;
                 ti.SaveAndReimport();
@@ -92,6 +92,27 @@ namespace Newport.EditorTools
                 cloud.EnableKeyword("_SURFACE_TYPE_TRANSPARENT"); cloud.SetOverrideTag("RenderType", "Transparent");
                 cloud.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
                 AssetDatabase.CreateAsset(cloud, "Assets/Resources/Materials/Cloud.mat");
+            }
+
+            // tree atlas: cut-out foliage that keeps its fullness as it shrinks into the distance
+            const string treeTex = "Assets/Resources/Map/trees.png";
+            var tti = AssetImporter.GetAtPath(treeTex) as TextureImporter;
+            if (tti != null)
+            {
+                if (!tti.mipMapsPreserveCoverage || tti.maxTextureSize != 2048)
+                {
+                    tti.maxTextureSize = 2048; tti.alphaIsTransparency = true; tti.mipmapEnabled = true; tti.wrapMode = TextureWrapMode.Clamp;
+                    tti.mipMapsPreserveCoverage = true; tti.alphaTestReferenceValue = 0.4f; tti.anisoLevel = 4;
+                    tti.textureCompression = TextureImporterCompression.Compressed;
+                    tti.SaveAndReimport();
+                }
+                AssetDatabase.DeleteAsset("Assets/Resources/Materials/Tree.mat");
+                var tree = new Material(Shader.Find("Universal Render Pipeline/Lit"));
+                tree.SetTexture("_BaseMap", AssetDatabase.LoadAssetAtPath<Texture2D>(treeTex));
+                tree.SetFloat("_AlphaClip", 1f); tree.SetFloat("_Cutoff", 0.4f); tree.EnableKeyword("_ALPHATEST_ON");
+                tree.SetFloat("_Smoothness", 0.05f); tree.SetFloat("_SpecularHighlights", 0f); tree.EnableKeyword("_SPECULARHIGHLIGHTS_OFF");
+                tree.renderQueue = (int)UnityEngine.Rendering.RenderQueue.AlphaTest;
+                AssetDatabase.CreateAsset(tree, "Assets/Resources/Materials/Tree.mat");
             }
 
             var scene = EditorSceneManager.OpenScene(Scene);

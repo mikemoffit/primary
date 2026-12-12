@@ -456,26 +456,28 @@ namespace Newport
         // ------------------------------------------------------------------ trees + props
         public static void Trees()
         {
+            if (Resources.Load<Material>("Materials/Tree") != null) return;      // Trees.cs draws them from the tree atlas
+            // fallback when the atlas material has not been built: plain cones
             var chunks = new Chunks(260);
             Vector2 trunk = Atlas.Solid(Atlas.Flat.Trunk);
             float[] t = World.Map.trees, p = World.Map.pines;
-            for (int i = 0; i + 2 < t.Length; i += 3)
+            for (int i = 0; i + 3 < t.Length; i += 4)
             {
-                float x = t[i], z = t[i + 1], s = t[i + 2];
+                float x = t[i], z = t[i + 1], s = t[i + 2] / 8.4f;
                 Vector3 b = World.OnGround(x, z, -0.2f);
                 MeshBuf buf = chunks.At(x, z);
-                Vector2 leaf = Atlas.Solid(Atlas.Flat.Leaf1 + (i / 3) % 4);
+                Vector2 leaf = Atlas.Solid(Atlas.Flat.Leaf1 + (i / 4) % 4);
                 buf.Cone(b, 3.2f * s, 0.28f * s, 0.2f * s, 4, trunk, false);
                 Vector3 cb = b + Vector3.up * 2.4f * s;
                 buf.Cone(cb, 2.6f * s, 1.5f * s, 3.0f * s, 6, leaf, false);
                 buf.Cone(cb + Vector3.up * 2.6f * s, 3.4f * s, 3.0f * s, 0f, 6, leaf);
             }
-            for (int i = 0; i + 2 < p.Length; i += 3)
+            for (int i = 0; i + 3 < p.Length; i += 4)
             {
-                float x = p[i], z = p[i + 1], s = p[i + 2];
+                float x = p[i], z = p[i + 1], s = p[i + 2] / 9.8f;
                 Vector3 b = World.OnGround(x, z, -0.2f);
                 MeshBuf buf = chunks.At(x, z);
-                Vector2 leaf = Atlas.Solid((i / 3) % 2 == 0 ? Atlas.Flat.Pine1 : Atlas.Flat.Pine2);
+                Vector2 leaf = Atlas.Solid((i / 4) % 2 == 0 ? Atlas.Flat.Pine1 : Atlas.Flat.Pine2);
                 buf.Cone(b, 2.4f * s, 0.24f * s, 0.2f * s, 4, trunk, false);
                 buf.Cone(b + Vector3.up * 1.8f * s, 5.0f * s, 2.3f * s, 0f, 6, leaf);
                 buf.Cone(b + Vector3.up * 4.6f * s, 5.2f * s, 1.6f * s, 0f, 6, leaf);
