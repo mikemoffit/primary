@@ -1,0 +1,14 @@
+# Unity
+/NewportDrive/[Ll]ibrary/
+/NewportDrive/[Tt]emp/
+/NewportDrive/[Oo]bj/
+/NewportDrive/[Bb]uild/
+/NewportDrive/[Bb]uilds/
+/NewportDrive/[Ll]ogs/
+/NewportDrive/[Uu]ser[Ss]ettings/
+/NewportDrive/*.csproj
+/NewportDrive/*.sln
+/NewportDrive/*.slnx
+/NewportDrive/.vs/
+/NewportDrive/.utmp/
+__pycache__/
