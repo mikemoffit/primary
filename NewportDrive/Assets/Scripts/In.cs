@@ -34,12 +34,19 @@ namespace Newport
                 return Mathf.Clamp(t, -1f, 1f);
             }
         }
+        static float sens;   // degrees of camera turn per unit of mouse movement; [ and ] adjust it
         public static Vector2 Look
         {
             get
             {
                 Vector2 v = Vector2.zero;
-                if (Ms != null && Cursor.lockState == CursorLockMode.Locked) v += Ms.delta.ReadValue() * 0.12f;
+                if (sens <= 0) sens = PlayerPrefs.GetFloat("lookSens", 0.03f);
+                if (K != null && (K.leftBracketKey.wasPressedThisFrame || K.rightBracketKey.wasPressedThisFrame))
+                {
+                    sens = Mathf.Clamp(sens * (K.rightBracketKey.wasPressedThisFrame ? 1.25f : 0.8f), 0.004f, 0.3f);
+                    PlayerPrefs.SetFloat("lookSens", sens);
+                }
+                if (Ms != null && Cursor.lockState == CursorLockMode.Locked) v += Ms.delta.ReadValue() * sens;
                 if (G != null) v += G.rightStick.ReadValue() * 160f * Time.unscaledDeltaTime;
                 return v;
             }

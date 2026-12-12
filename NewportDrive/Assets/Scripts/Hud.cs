@@ -56,7 +56,7 @@ namespace Newport
             ht.text = "<size=28><b>Newport, Vermont</b></size>\nA drivable, walkable copy of the real town.\n\n" +
                       "<b>Click</b> the game to look around with the mouse\n<b>W A S D</b>  walk / drive      <b>Shift</b>  run\n" +
                       "<b>Space</b>  jump / handbrake\n<b>F</b>  get in or out of a car\n<b>R</b>  put the car back on the road\n" +
-                      "<b>M</b>  town map (click a spot to travel there)\n<b>G</b>  ground: aerial photo / drawn map\n<b>P</b>  photo slots: which file textures the nearest wall\n<b>Scroll</b>  zoom camera      <b>H</b>  show or hide this help";
+                      "<b>M</b>  town map (click a spot to travel there)\n<b>G</b>  ground: aerial photo / drawn map\n<b>P</b>  photo slots: which file textures the nearest wall\n<b>[</b> <b>]</b>  slower / faster mouse look\n<b>Scroll</b>  zoom camera      <b>H</b>  show or hide this help";
 
             bigPanel = Panel("Town map", t, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(2000, 2000), new Color(0, 0, 0, 0.82f)).gameObject;
             float mh = 640f, mw = mh * (World.M.xmax - World.M.xmin) / (World.M.zmax - World.M.zmin);
