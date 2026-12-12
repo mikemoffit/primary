@@ -13,9 +13,10 @@ namespace Newport.EditorTools
         [MenuItem("Newport/Configure project")]
         public static void Configure()
         {
-            var ti = AssetImporter.GetAtPath("Assets/Resources/Map/ground.jpg") as TextureImporter;
-            if (ti != null && (ti.maxTextureSize != 4096 || ti.wrapMode != TextureWrapMode.Clamp))
+            foreach (string guid in AssetDatabase.FindAssets("t:Texture2D", new[] { "Assets/Resources/Map" }))
             {
+                var ti = AssetImporter.GetAtPath(AssetDatabase.GUIDToAssetPath(guid)) as TextureImporter;
+                if (ti == null || (ti.maxTextureSize == 4096 && ti.wrapMode == TextureWrapMode.Clamp)) continue;
                 ti.maxTextureSize = 4096; ti.wrapMode = TextureWrapMode.Clamp; ti.anisoLevel = 8; ti.mipmapEnabled = true;
                 ti.textureCompression = TextureImporterCompression.Compressed;
                 ti.SaveAndReimport();

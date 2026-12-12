@@ -7,17 +7,29 @@ the bridges and the hills.
 
 - `NewportDrive/` – the Unity project (Unity 6000.7, URP). The town is generated at start-up
   by `Assets/Scripts/WorldBuilder.cs` from the data in `Assets/Resources/Map/`.
-- `tools/map/` – the pipeline that produces that data:
-  1. `fetch_overture.py` – downloads buildings, roads, water, land use and places from Overture Maps
-  2. `fetch_dem.py` – downloads terrain elevation tiles
-  3. `build_map.py <raw_dir> NewportDrive/Assets/Resources/Map` – writes `map.json`, `heights.bytes`, `ground.jpg`
+- `tools/map/` – the pipeline that produces that data (run in this order):
+  1. `fetch_overture.py` – buildings, roads, water, land use and places from Overture Maps
+  2. `fetch_dem.py` – coarse terrain tiles (fallback when lidar is not used)
+  3. `fetch_lidar.py <map.json> <raw_dir>` – Vermont's 2023 1 m lidar: bare earth and surface models
+  4. `fetch_aerial.py <map.json> <raw_dir>` – Vermont's public aerial photos, as four 4096 px tiles
+  5. `build_map.py <raw_dir> NewportDrive/Assets/Resources/Map` – writes `map.json`, `heights.bytes`, `ground.jpg`;
+     copy the `aerial_*.jpg` tiles into the same folder
 
-  To build a different town, change the bounding box and origin at the top of the three scripts.
+  With lidar present, terrain, building heights, roof ridges and tree positions all come from it.
+  To build a different town, change the bounding box and origin at the top of the scripts.
+
+## Your own building photos
+
+Every wall has a photo slot. In the game press **P**: the top-left corner shows the file name for the
+wall nearest you (for example `77c46083_6.jpg`) and its size. Save a straight-on photo of that wall
+under that name in `NewportDrive/Assets/Resources/Facades/` and rebuild; it replaces the generated
+siding on that wall. Walls without a photo keep the generated look.
 
 ## Controls
 
 Click to capture the mouse · WASD move/drive · Shift run · Space jump/handbrake · F enter/exit car ·
-R put car back on the road · M town map (click to travel) · H help.
+R put car back on the road · M town map (click to travel) · G aerial photo / drawn map ground ·
+P photo slots · H help.
 
 ## Building for the web
 
@@ -27,4 +39,5 @@ In the Editor: **Newport ▸ Build for web** (output in `NewportDrive/Build/web`
 ## Data credits
 
 Map data © OpenStreetMap contributors and Overture Maps Foundation (ODbL / CDLA).
-Elevation from USGS 3DEP via Mapzen/AWS terrain tiles.
+Lidar elevation and aerial imagery from the Vermont Center for Geographic Information (VCGI).
+Fallback elevation from USGS 3DEP via Mapzen/AWS terrain tiles.

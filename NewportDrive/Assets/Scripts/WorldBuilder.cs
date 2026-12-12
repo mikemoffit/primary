@@ -7,6 +7,11 @@ namespace Newport
     public static class WorldBuilder
     {
         public static Material Lit, GroundMat, AtlasMat, RoadMat, WaterMat;
+        /// <summary>Per-tile ground materials: [0] aerial photo, [1] drawn map style.</summary>
+        static Material[][] tileMats;
+        static readonly List<KeyValuePair<MeshRenderer, int>> ground = new List<KeyValuePair<MeshRenderer, int>>();
+        static int groundStyle;
+        public static bool HasAerial { get { return World.Aerial != null; } }
         public static Texture2D RoadTex;
         static Transform root;
 
@@ -22,6 +27,24 @@ namespace Newport
             RoadMat = Make("Road", RoadTex, 0.18f);
             WaterMat = water != null ? water : Make("Water", null, 0.93f);
             if (water == null) WaterMat.SetColor("_BaseColor", new Color(0.12f, 0.27f, 0.36f));
+            int T = World.Tiles;
+            tileMats = new[] { new Material[T * T], new Material[T * T] };
+            for (int i = 0; i < T * T; i++)
+            {
+                Material drawn = Make("Ground map " + i, World.Ground, 0f);
+                drawn.SetTextureScale("_BaseMap", new Vector2(1f / T, 1f / T));
+                drawn.SetTextureOffset("_BaseMap", new Vector2((float)(i % T) / T, (float)(i / T) / T));
+                tileMats[1][i] = drawn;
+                tileMats[0][i] = HasAerial ? Make("Ground aerial " + i, World.Aerial[i], 0f) : drawn;
+            }
+        }
+
+        /// <summary>Switches the ground between the aerial photo and the drawn map.</summary>
+        public static void ToggleGround()
+        {
+            if (!HasAerial) return;
+            groundStyle = 1 - groundStyle;
+            foreach (var kv in ground) kv.Key.sharedMaterial = tileMats[groundStyle][kv.Value];
         }
 
         static Material Make(string name, Texture tex, float smooth)
@@ -77,39 +100,47 @@ namespace Newport
             MapMeta M = World.M;
             const int CH = 48;
             var parent = new GameObject("Terrain").transform; parent.SetParent(root, false);
-            for (int cz = 0; cz < M.gh - 1; cz += CH)
-                for (int cx = 0; cx < M.gw - 1; cx += CH)
-                {
-                    int nx = Mathf.Min(CH, M.gw - 1 - cx), nz = Mathf.Min(CH, M.gh - 1 - cz);
-                    var v = new Vector3[(nx + 1) * (nz + 1)]; var n = new Vector3[v.Length]; var uv = new Vector2[v.Length];
-                    var t = new int[nx * nz * 6];
-                    for (int j = 0; j <= nz; j++)
-                        for (int i = 0; i <= nx; i++)
-                        {
-                            int k = j * (nx + 1) + i;
-                            float x = M.xmin + (cx + i) * M.cell, z = M.zmin + (cz + j) * M.cell;
-                            v[k] = new Vector3(x, World.Cell(cx + i, cz + j), z);
-                            n[k] = World.Normal(x, z);
-                            uv[k] = World.UV(x, z);
-                        }
-                    int q = 0;
-                    for (int j = 0; j < nz; j++)
-                        for (int i = 0; i < nx; i++)
-                        {
-                            int a = j * (nx + 1) + i, b = a + nx + 1;
-                            t[q++] = a; t[q++] = b; t[q++] = a + 1; t[q++] = a + 1; t[q++] = b; t[q++] = b + 1;
-                        }
-                    var mesh = new Mesh { name = "Terrain" };
-                    mesh.vertices = v; mesh.normals = n; mesh.uv = uv; mesh.triangles = t; mesh.RecalculateBounds();
-                    var go = new GameObject("Terrain " + cx + "," + cz); go.transform.SetParent(parent, false); go.isStatic = true;
-                    go.AddComponent<MeshFilter>().sharedMesh = mesh;
-                    var r = go.AddComponent<MeshRenderer>(); r.sharedMaterial = GroundMat;
-                    r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-                    go.AddComponent<MeshCollider>().sharedMesh = mesh;
-                }
+            int T = World.Tiles;
+            for (int tile = 0; tile < T * T; tile++)
+            {
+                int tx = tile % T, tzi = tile / T;
+                int x0 = (M.gw - 1) * tx / T, x1 = (M.gw - 1) * (tx + 1) / T, z0 = (M.gh - 1) * tzi / T, z1 = (M.gh - 1) * (tzi + 1) / T;
+                for (int cz = z0; cz < z1; cz += CH)
+                    for (int cx = x0; cx < x1; cx += CH)
+                    {
+                        int nx = Mathf.Min(CH, x1 - cx), nz = Mathf.Min(CH, z1 - cz);
+                        var v = new Vector3[(nx + 1) * (nz + 1)]; var n = new Vector3[v.Length]; var uv = new Vector2[v.Length];
+                        var t = new int[nx * nz * 6];
+                        for (int j = 0; j <= nz; j++)
+                            for (int i = 0; i <= nx; i++)
+                            {
+                                int k = j * (nx + 1) + i;
+                                float x = M.xmin + (cx + i) * M.cell, z = M.zmin + (cz + j) * M.cell;
+                                v[k] = new Vector3(x, World.Cell(cx + i, cz + j), z);
+                                n[k] = World.Normal(x, z);
+                                uv[k] = World.TileUV(x, z, tile);
+                            }
+                        int q = 0;
+                        for (int j = 0; j < nz; j++)
+                            for (int i = 0; i < nx; i++)
+                            {
+                                int a = j * (nx + 1) + i, b = a + nx + 1;
+                                t[q++] = a; t[q++] = b; t[q++] = a + 1; t[q++] = a + 1; t[q++] = b; t[q++] = b + 1;
+                            }
+                        var mesh = new Mesh { name = "Terrain" };
+                        mesh.vertices = v; mesh.normals = n; mesh.uv = uv; mesh.triangles = t; mesh.RecalculateBounds();
+                        var go = new GameObject("Terrain " + cx + "," + cz); go.transform.SetParent(parent, false); go.isStatic = true;
+                        go.AddComponent<MeshFilter>().sharedMesh = mesh;
+                        var r = go.AddComponent<MeshRenderer>(); r.sharedMaterial = tileMats[groundStyle][tile];
+                        r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                        go.AddComponent<MeshCollider>().sharedMesh = mesh;
+                        ground.Add(new KeyValuePair<MeshRenderer, int>(r, tile));
+                    }
+            }
 
             // land carries on past the map edge so the horizon is not a cliff
-            var apron = new MeshBuf();
+            var apron = new MeshBuf[T * T];
+            for (int i = 0; i < apron.Length; i++) apron[i] = new MeshBuf();
             const float far = 2500f, step = 24f;
             for (int side = 0; side < 4; side++)
             {
@@ -123,10 +154,17 @@ namespace Newport
                     Vector3 ao = a + outw * far, bo = b + outw * far;
                     ao.y = Mathf.Max(a.y, 0.4f) * 0.6f + (a.y < 0 ? a.y : 0); bo.y = Mathf.Max(b.y, 0.4f) * 0.6f + (b.y < 0 ? b.y : 0);
                     if (a.y < 0) ao.y = a.y; if (b.y < 0) bo.y = b.y;
-                    apron.QuadFacing(a, b, bo, ao, Vector3.up, World.UV(a.x, a.z), World.UV(b.x, b.z), World.UV(b.x, b.z), World.UV(a.x, a.z));
+                    Vector3 mid = (a + b) * 0.5f - outw * 1f;
+                    int tile = World.TileOf(mid.x, mid.z);
+                    Vector2 ua = World.TileUV(a.x, a.z, tile), ub = World.TileUV(b.x, b.z, tile);
+                    apron[tile].QuadFacing(a, b, bo, ao, Vector3.up, ua, ub, ub, ua);
                 }
             }
-            apron.Emit("Horizon", GroundMat, parent, false, false);
+            for (int i = 0; i < apron.Length; i++)
+            {
+                GameObject h = apron[i].Emit("Horizon " + i, tileMats[groundStyle][i], parent, false, false);
+                if (h != null) ground.Add(new KeyValuePair<MeshRenderer, int>(h.GetComponent<MeshRenderer>(), i));
+            }
 
             var w = new MeshBuf();
             const float R = 9000f;
@@ -293,6 +331,12 @@ namespace Newport
         public static void Buildings()
         {
             var chunks = new Chunks(300);
+            int TT = World.Tiles * World.Tiles;
+            var roofs = new Chunks[TT];
+            for (int i = 0; i < TT; i++) roofs[i] = new Chunks(300);
+            var photos = new Dictionary<string, Texture2D>();
+            foreach (Texture2D tx in Resources.LoadAll<Texture2D>("Facades")) photos[tx.name] = tx;
+            var photoRoot = new GameObject("Facade photos").transform; photoRoot.SetParent(root, false);
             BuildingData[] list = World.Map.buildings;
             var ring = new List<Vector2>();
             for (int bi = 0; bi < list.Length; bi++)
@@ -322,6 +366,16 @@ namespace Newport
                     float len = Vector2.Distance(p0, p1);
                     if (len < 0.05f) continue;
                     Vector3 a = new Vector3(p0.x, 0, p0.y), d = new Vector3(p1.x - p0.x, 0, p1.y - p0.y);
+                    Texture2D photo;
+                    if (photos.TryGetValue(b.id + "_" + i, out photo))
+                    {
+                        // a supplied photo covers this wall, just proud of the generated one
+                        Vector3 o = new Vector3(-d.z, 0, d.x).normalized * 0.04f;
+                        var pb = new MeshBuf();
+                        pb.Quad(a + o + Vector3.up * floor, a + d + o + Vector3.up * floor, a + d + o + Vector3.up * top, a + o + Vector3.up * top,
+                                new Vector2(1, 0), new Vector2(0, 0), new Vector2(0, 1), new Vector2(1, 1));
+                        pb.Emit("Photo " + photo.name, Make("Photo " + photo.name, photo, 0.05f), photoRoot, false, false);
+                    }
                     // foundation down into the slope
                     buf.Quad(a + Vector3.up * (gmin - 1.5f), a + d + Vector3.up * (gmin - 1.5f), a + d + Vector3.up * floor, a + Vector3.up * floor, pbl, pbr, ptr, ptl);
                     int bays = plain || len < 2.2f ? 1 : Mathf.Clamp(Mathf.RoundToInt(len / 3.4f), 1, 36);
@@ -341,19 +395,30 @@ namespace Newport
                 }
                 Vector2 c, ax; float hl, hs;
                 Geo.Obb(ring, out c, out ax, out hl, out hs);
-                bool gable = b.roof == 1 && Geo.Area(ring) > 0.72f * 4 * hl * hs && hs > 1.2f;
+                bool gable = b.roof == 1 && Geo.Area(ring) > 0.6f * 4 * hl * hs && hs > 1.2f;
                 Vector2 roofUV = Atlas.RoofUV(gable ? hash / 7 % 4 + (hash % 3 == 0 ? 4 : 0) : 4 + hash % 2);
                 if (b.kind == "religious") roofUV = Atlas.RoofUV(6);
                 if (gable)
                 {
                     const float o = 0.35f;
-                    float rise = hs * 0.72f;
+                    float rise = b.rise > 0.3f ? b.rise : hs * 0.72f;
                     Vector3 u = new Vector3(ax.x, 0, ax.y), w = new Vector3(-ax.y, 0, ax.x), ctr = new Vector3(c.x, top, c.y);
                     Vector3 e0 = ctr - u * (hl + o), e1 = ctr + u * (hl + o);
                     Vector3 r0 = e0 + Vector3.up * rise, r1 = e1 + Vector3.up * rise;
                     Vector3 wo = w * (hs + o), drop = Vector3.down * (o * 0.72f);
-                    buf.QuadFacing(e0 + wo + drop, e1 + wo + drop, r1, r0, w + Vector3.up, roofUV);
-                    buf.QuadFacing(e0 - wo + drop, e1 - wo + drop, r1, r0, -w + Vector3.up, roofUV);
+                    if (HasAerial)
+                    {
+                        int tile = World.TileOf(c.x, c.y);
+                        MeshBuf rb = roofs[tile].At(c.x, c.y);
+                        Vector3 la = e0 + wo + drop, lb = e1 + wo + drop, ra = e0 - wo + drop, rbb = e1 - wo + drop;
+                        rb.QuadFacing(la, lb, r1, r0, w + Vector3.up, World.TileUV(la.x, la.z, tile), World.TileUV(lb.x, lb.z, tile), World.TileUV(r1.x, r1.z, tile), World.TileUV(r0.x, r0.z, tile));
+                        rb.QuadFacing(ra, rbb, r1, r0, -w + Vector3.up, World.TileUV(ra.x, ra.z, tile), World.TileUV(rbb.x, rbb.z, tile), World.TileUV(r1.x, r1.z, tile), World.TileUV(r0.x, r0.z, tile));
+                    }
+                    else
+                    {
+                        buf.QuadFacing(e0 + wo + drop, e1 + wo + drop, r1, r0, w + Vector3.up, roofUV);
+                        buf.QuadFacing(e0 - wo + drop, e1 - wo + drop, r1, r0, -w + Vector3.up, roofUV);
+                    }
                     Vector2 wallUV = (pbl + ptr) * 0.5f;
                     Vector3 g0 = ctr - u * hl, g1 = ctr + u * hl;
                     buf.TriFacing(g0 + w * hs, g0 - w * hs, g0 + Vector3.up * rise, -u, wallUV);
@@ -371,11 +436,18 @@ namespace Newport
                     for (int i = 0; i < tris.Count; i += 3)
                     {
                         Vector2 p0 = ring[tris[i]], p1 = ring[tris[i + 1]], p2 = ring[tris[i + 2]];
-                        buf.Tri(new Vector3(p0.x, top, p0.y), new Vector3(p1.x, top, p1.y), new Vector3(p2.x, top, p2.y), roofUV);
+                        if (HasAerial)
+                        {
+                            int tile = World.TileOf(c.x, c.y);
+                            roofs[tile].At(c.x, c.y).Tri(new Vector3(p0.x, top, p0.y), new Vector3(p1.x, top, p1.y), new Vector3(p2.x, top, p2.y),
+                                World.TileUV(p0.x, p0.y, tile), World.TileUV(p1.x, p1.y, tile), World.TileUV(p2.x, p2.y, tile));
+                        }
+                        else buf.Tri(new Vector3(p0.x, top, p0.y), new Vector3(p1.x, top, p1.y), new Vector3(p2.x, top, p2.y), roofUV);
                     }
                 }
             }
             chunks.Emit("Buildings", AtlasMat, root, true);
+            if (HasAerial) for (int i = 0; i < TT; i++) roofs[i].Emit("Roofs " + i, tileMats[0][i], root, true);
         }
 
         // ------------------------------------------------------------------ trees + props

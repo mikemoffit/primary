@@ -8,7 +8,8 @@ namespace Newport
     public class Hud : MonoBehaviour
     {
         Font font;
-        Text street, near, speed, coords, prompt, loading;
+        Text street, near, speed, coords, prompt, loading, slot;
+        public bool PhotoMode;
         RawImage mini, big;
         RectTransform miniArrow, bigArrow, bigRect;
         GameObject help, bigPanel;
@@ -46,15 +47,16 @@ namespace Newport
             coords.color = new Color(1, 1, 1, 0.75f);
             speed = Label("Speed", t, new Vector2(1, 0), new Vector2(-24, 24), new Vector2(300, 60), 44, TextAnchor.LowerRight);
             prompt = Label("Prompt", t, new Vector2(0.5f, 0), new Vector2(0, 120), new Vector2(800, 30), 20, TextAnchor.MiddleCenter);
+            slot = Label("Photo slot", t, new Vector2(0, 1), new Vector2(20, -16), new Vector2(900, 60), 18, TextAnchor.UpperLeft);
             Text att = Label("Attribution", t, new Vector2(1, 1), new Vector2(-10, -6), new Vector2(760, 18), 11, TextAnchor.UpperRight);
             att.text = World.M.attribution; att.color = new Color(1, 1, 1, 0.6f);
 
-            help = Panel("Help", t, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(560, 380), new Color(0, 0, 0, 0.8f)).gameObject;
-            Text ht = Label("Text", help.transform, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(500, 340), 18, TextAnchor.MiddleLeft);
+            help = Panel("Help", t, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(560, 430), new Color(0, 0, 0, 0.8f)).gameObject;
+            Text ht = Label("Text", help.transform, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(500, 390), 18, TextAnchor.MiddleLeft);
             ht.text = "<size=28><b>Newport, Vermont</b></size>\nA drivable, walkable copy of the real town.\n\n" +
                       "<b>Click</b> the game to look around with the mouse\n<b>W A S D</b>  walk / drive      <b>Shift</b>  run\n" +
                       "<b>Space</b>  jump / handbrake\n<b>F</b>  get in or out of a car\n<b>R</b>  put the car back on the road\n" +
-                      "<b>M</b>  town map (click a spot to travel there)\n<b>Scroll</b>  zoom camera      <b>H</b>  show or hide this help\n\n" +
+                      "<b>M</b>  town map (click a spot to travel there)\n<b>G</b>  ground: aerial photo / drawn map\n<b>P</b>  photo slots: which file textures the nearest wall\n<b>Scroll</b>  zoom camera      <b>H</b>  show or hide this help\n\n" +
                       "<size=13>" + World.M.attribution + "</size>";
 
             bigPanel = Panel("Town map", t, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(2000, 2000), new Color(0, 0, 0, 0.82f)).gameObject;
@@ -111,6 +113,10 @@ namespace Newport
                           "   ·   " + Mathf.RoundToInt((pos.y + World.M.lakeLevel) * 3.281f) + " ft";
             speed.text = car != null ? Mathf.RoundToInt(car.Speed * 2.237f) + " <size=18>mph</size>" : "";
             prompt.text = car != null ? "" : canEnter ? "Press F to drive" : "";
+
+            string file; float wl, wh;
+            slot.text = PhotoMode && World.NearestWall(pos, 40f, out file, out wl, out wh)
+                ? "Nearest wall: <b>" + file + ".jpg</b>  (" + wl.ToString("F1") + " m wide × " + wh.ToString("F1") + " m tall)\n<size=13>Put a photo with that name in Assets/Resources/Facades to texture this wall.</size>" : "";
 
             Vector2 uv = World.UV(pos.x, pos.z);
             float view = car != null ? 520f : 320f;

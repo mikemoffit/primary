@@ -51,6 +51,8 @@ namespace Newport
         public static bool Use { get { return (K != null && (K.fKey.wasPressedThisFrame || K.eKey.wasPressedThisFrame)) || (G != null && G.buttonNorth.wasPressedThisFrame); } }
         public static bool Reset { get { return (K != null && K.rKey.wasPressedThisFrame) || (G != null && G.selectButton.wasPressedThisFrame); } }
         public static bool Map { get { return (K != null && K.mKey.wasPressedThisFrame) || (G != null && G.startButton.wasPressedThisFrame); } }
+        public static bool Ground { get { return K != null && K.gKey.wasPressedThisFrame; } }
+        public static bool Photo { get { return K != null && K.pKey.wasPressedThisFrame; } }
         public static bool Help { get { return K != null && K.hKey.wasPressedThisFrame; } }
         public static bool Escape { get { return K != null && K.escapeKey.wasPressedThisFrame; } }
         public static bool Click { get { return Ms != null && Ms.leftButton.wasPressedThisFrame; } }

@@ -13,7 +13,7 @@ namespace Newport
     [Serializable] public class RoadData { public string name, cls; public float width; public int a, b; public bool paved, bridge; public float[] pts, ys; }
     [Serializable] public class NodeData { public float x, z, r, y; }
     [Serializable] public class RailData { public float[] pts, ys; }
-    [Serializable] public class BuildingData { public string name, kind; public float h; public int roof; public float[] pts; }
+    [Serializable] public class BuildingData { public string id, name, kind; public float h, rise; public int roof; public float[] pts; }
     [Serializable] public class PathData { public string name, cls; public float width; public float[] pts; }
     [Serializable] public class PierData { public bool closed; public float[] pts; }
     [Serializable] public class PlaceData { public string name, cat; public float x, z; }
@@ -32,6 +32,9 @@ namespace Newport
         public static MapFile Map;
         public static MapMeta M;
         public static Texture2D Ground;
+        /// <summary>Aerial photo tiles, index = tx + Tiles * tz, south-west first. Null when the imagery is not in the project.</summary>
+        public static Texture2D[] Aerial;
+        public const int Tiles = 2;
         static float[] h;
         static double mLat, mLon;
 
@@ -43,6 +46,12 @@ namespace Newport
             h = new float[M.gw * M.gh];
             for (int i = 0; i < h.Length; i++) h[i] = (hb[2 * i] | (hb[2 * i + 1] << 8)) / M.heightScale - M.heightOffset;
             Ground = Resources.Load<Texture2D>("Map/ground");
+            var a = new Texture2D[Tiles * Tiles];
+            bool all = true;
+            for (int tz = 0; tz < Tiles; tz++)
+                for (int tx = 0; tx < Tiles; tx++)
+                    all &= (a[tx + Tiles * tz] = Resources.Load<Texture2D>("Map/aerial_" + tx + "_" + tz)) != null;
+            Aerial = all ? a : null;
             double p = M.originLat * Math.PI / 180.0;
             mLat = 111132.92 - 559.82 * Math.Cos(2 * p) + 1.175 * Math.Cos(4 * p);
             mLon = 111412.84 * Math.Cos(p) - 93.5 * Math.Cos(3 * p);
@@ -74,6 +83,41 @@ namespace Newport
             return x > M.xmin + margin && x < M.xmax - margin && z > M.zmin + margin && z < M.zmax - margin;
         }
         public static Vector2 UV(float x, float z) { return new Vector2((x - M.xmin) / (M.xmax - M.xmin), (z - M.zmin) / (M.zmax - M.zmin)); }
+        public static int TileOf(float x, float z)
+        {
+            Vector2 uv = UV(x, z);
+            return Mathf.Clamp((int)(uv.x * Tiles), 0, Tiles - 1) + Tiles * Mathf.Clamp((int)(uv.y * Tiles), 0, Tiles - 1);
+        }
+        /// <summary>UV of a point within one aerial tile (may fall outside 0..1; the textures clamp).</summary>
+        public static Vector2 TileUV(float x, float z, int tile)
+        {
+            Vector2 uv = UV(x, z);
+            return new Vector2(uv.x * Tiles - tile % Tiles, uv.y * Tiles - tile / Tiles);
+        }
+
+        /// <summary>Photo slot name and size of the building wall closest to a point, for matching photos to walls.</summary>
+        public static bool NearestWall(Vector3 p, float range, out string slot, out float length, out float height)
+        {
+            slot = null; length = height = 0;
+            float best = range * range;
+            Vector2 q = new Vector2(p.x, p.z);
+            foreach (BuildingData b in Map.buildings)
+            {
+                float[] v = b.pts;
+                if (Mathf.Abs(v[0] - p.x) > 150f || Mathf.Abs(v[1] - p.z) > 150f) continue;
+                int n = v.Length / 2;
+                for (int i = 0; i < n; i++)
+                {
+                    int j = (i + 1) % n;
+                    Vector2 a = new Vector2(v[2 * i], v[2 * i + 1]), e = new Vector2(v[2 * j], v[2 * j + 1]) - a;
+                    float t = e.sqrMagnitude < 1e-4f ? 0 : Mathf.Clamp01(Vector2.Dot(q - a, e) / e.sqrMagnitude);
+                    float d = (a + e * t - q).sqrMagnitude;
+                    if (d < best) { best = d; slot = b.id + "_" + i; length = e.magnitude; height = b.h; }
+                }
+            }
+            return slot != null;
+        }
+
         public static void LatLon(Vector3 p, out double lat, out double lon) { lat = M.originLat + p.z / mLat; lon = M.originLon + p.x / mLon; }
     }
 }

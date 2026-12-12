@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Rendering.Universal;
 
 namespace Newport
 {
@@ -33,6 +34,8 @@ namespace Newport
             if (cam == null) { cam = new GameObject("Main Camera") { tag = "MainCamera" }.AddComponent<Camera>(); cam.gameObject.AddComponent<AudioListener>(); }
             cam.nearClipPlane = 0.3f; cam.farClipPlane = 5000f; cam.fieldOfView = 62f;
             cam.transform.SetPositionAndRotation(new Vector3(0, 400, -600), Quaternion.Euler(30, 0, 0));
+            // the web player ships without the post-processing shaders, and a camera that asks for them draws nothing
+            cam.GetUniversalAdditionalCameraData().renderPostProcessing = false;
             Cam = cam.gameObject.GetComponent<FollowCamera>(); if (Cam == null) Cam = cam.gameObject.AddComponent<FollowCamera>();
             Sky();
             yield return null;
@@ -60,7 +63,7 @@ namespace Newport
             Light l = sun != null ? sun.GetComponent<Light>() : null;
             if (l == null) { l = new GameObject("Directional Light").AddComponent<Light>(); l.type = LightType.Directional; }
             l.transform.rotation = Quaternion.Euler(42f, -35f, 0f);
-            l.intensity = 1.25f; l.color = new Color(1f, 0.96f, 0.88f); l.shadows = LightShadows.Soft;
+            l.intensity = 1.0f; l.color = new Color(1f, 0.96f, 0.88f); l.shadows = LightShadows.Soft;
             RenderSettings.sun = l;
             RenderSettings.fog = true; RenderSettings.fogMode = FogMode.ExponentialSquared;
             RenderSettings.fogDensity = 0.00042f; RenderSettings.fogColor = new Color(0.72f, 0.8f, 0.88f);
@@ -134,6 +137,8 @@ namespace Newport
         {
             if (!Ready) return;
             if (In.Help) hud.ToggleHelp();
+            if (In.Ground) WorldBuilder.ToggleGround();
+            if (In.Photo) hud.PhotoMode = !hud.PhotoMode;
             if (In.Map)
             {
                 hud.ToggleMap();

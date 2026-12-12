@@ -84,7 +84,18 @@ def dem_at(x, z):
     py = ((1 - np.arcsinh(np.tan(np.radians(lat))) / math.pi) / 2 * n - ty0) * 256 - 0.5
     return map_coordinates(mos, [py, px], order=1, mode="nearest")
 gx, gz = np.meshgrid(XMIN + np.arange(GW) * CELL, ZMIN + np.arange(GH) * CELL)
-H = dem_at(gx, gz).astype(np.float64)
+# Vermont's 1 m lidar is used when fetch_lidar.py has been run; otherwise the ~10 m terrain tiles
+LIDAR = os.path.join(RAW, "lidar.npz")
+NDSM = None
+if os.path.exists(LIDAR):
+    lz = np.load(LIDAR)
+    ldem = lz["dem"].astype(np.float32)
+    NDSM = np.clip(lz["dsm"].astype(np.float32) - ldem, 0, 80)          # height above ground, 1 m cells, row 0 = south
+    smooth = gaussian_filter(ldem, CELL / 3.0)
+    H = map_coordinates(smooth, [gz - ZMIN, gx - XMIN], order=1, mode="nearest").astype(np.float64)
+    del lz, smooth
+else:
+    H = dem_at(gx, gz).astype(np.float64)
 
 water_polys = [w["g"] for w in water if w["g"].geom_type in ("Polygon", "MultiPolygon") and w["class"] != "swimming_pool"]
 lake = [w["g"] for w in water if w["class"] == "lake"]
@@ -199,6 +210,7 @@ for ln in rails:
 
 # ---------------------------------------------------------------- buildings
 buildings = []
+codes = set()
 for b in blds:
     g = b["g"]
     if not WORLD.contains(g) or g.area < 8: continue
@@ -209,7 +221,32 @@ for b in blds:
     h = b["height"] or (b["num_floors"] or 0) * 3.2 or (9.0 if kind in ("commercial", "civic", "education") else 6.0)
     h = float(min(max(h, 3.0), 60.0))
     small = g.area < 420 and kind in ("", "residential", "outbuilding", "religious")
-    buildings.append({"name": b["name"], "kind": kind, "h": round(h, 1), "roof": 1 if small else 0,
+    rise = 0.0
+    if NDSM is not None:
+        # measured from lidar: eave/parapet height and how far the roof rises above it
+        x0, z0, x1, z1 = g.bounds
+        c0, r0 = int(x0 - XMIN), int(z0 - ZMIN)
+        w_, h_ = int(x1 - XMIN) - c0 + 1, int(z1 - ZMIN) - r0 + 1
+        m = Image.new("L", (w_, h_), 0)
+        inner = g.buffer(-0.8)
+        if not inner.is_empty and inner.geom_type == "Polygon":
+            ImageDraw.Draw(m).polygon([(x - XMIN - c0, z - ZMIN - r0) for x, z in inner.exterior.coords], fill=1)
+        vals = NDSM[r0:r0 + h_, c0:c0 + w_][np.asarray(m) > 0]
+        vals = vals[vals > 1.5]
+        if len(vals) >= 8:
+            lo, mid, hi = np.percentile(vals, [20, 60, 96])
+            if small and hi - lo > 1.0:
+                # pitched roof: the ridge is what lidar measures best; the pitch comes from the footprint's width
+                rect = list(g.minimum_rotated_rectangle.exterior.coords)
+                half = min(math.dist(rect[0], rect[1]), math.dist(rect[1], rect[2])) / 2
+                rise = float(min(half * 0.72, hi * 0.45))
+                h = float(hi - rise)
+            else: h, small = float(mid), False
+            h = float(min(max(h, 2.4), 60.0))
+    n = 8
+    while b["id"].replace("-", "")[:n] in codes: n += 1
+    code = b["id"].replace("-", "")[:n]; codes.add(code)
+    buildings.append({"id": code, "name": b["name"], "kind": kind, "h": round(h, 1), "rise": round(rise, 1), "roof": 1 if small else 0,
                       "pts": [round(v, 2) for xz in ring for v in xz]})
 
 # ---------------------------------------------------------------- ground texture
@@ -270,6 +307,35 @@ tx, tz_ = np.concatenate([fx, ox, wx]), np.concatenate([fz, oz, wz])
 keep = terrain(tx, tz_) > 0.5
 tx, tz_ = tx[keep], tz_[keep]
 scale = rng.uniform(0.7, 1.35, len(tx)); pine = rng.random(len(tx)) < 0.38
+if NDSM is not None:
+    # real trees: crowns are local high points of the lidar canopy, away from roofs, roads and water
+    from scipy.ndimage import maximum_filter
+    hh, ww = NDSM.shape
+    can = gaussian_filter(NDSM, 1.5)
+    solid = raster([g.buffer(2.5) for g in bld_geoms], ww, hh) | raster(water_polys, ww, hh)
+    solid |= raster([(r["_g"], r["width"] + 1.0) for r in roads], ww, hh, 1.0) | raster([(ln, 6.0) for ln in rails], ww, hh, 1.0)
+    solid |= raster(by(infra, "class", ("power_line", "bridge")), ww, hh)
+    peak = (can == maximum_filter(can, size=9)) & (can > 3.5) & (can < 45) & ~solid
+    rz, cx_ = np.nonzero(peak)
+    ht = can[rz, cx_] * 1.12
+    tx, tz_ = XMIN + cx_ + 0.5, ZMIN + rz + 0.5
+    # evergreens stay green in the leaf-off spring photos; everything else reads brown or grey
+    pine = np.zeros(len(tx), bool)
+    try:
+        for t in range(4):
+            im = np.asarray(Image.open(os.path.join(RAW, f"aerial_{t % 2}_{t // 2}.jpg")).convert("RGB"), np.float32)[::-1]
+            u = (tx - XMIN) / (XMAX - XMIN) * 2 - t % 2; v = (tz_ - ZMIN) / (ZMAX - ZMIN) * 2 - t // 2
+            inside = (u >= 0) & (u < 1) & (v >= 0) & (v < 1)
+            px = im[(v[inside] * im.shape[0]).astype(int), (u[inside] * im.shape[1]).astype(int)]
+            pine[inside] = (px[:, 1] > px[:, 0] * 1.04) & (px[:, 1] > px[:, 2] * 1.04)
+    except FileNotFoundError:
+        pine = rng.random(len(tx)) < 0.35
+    in_forest = forest_m[np.clip(((tz_ - ZMIN) / (ZMAX - ZMIN) * TEX).astype(int), 0, TEX - 1), np.clip(((tx - XMIN) / (XMAX - XMIN) * TEX).astype(int), 0, TEX - 1)]
+    CAP = 42000
+    drop = in_forest & (rng.random(len(tx)) > max(0.0, (CAP - (~in_forest).sum())) / max(1, in_forest.sum()))
+    tx, tz_, ht, pine = tx[~drop], tz_[~drop], ht[~drop], pine[~drop]
+    scale = np.where(pine, ht / 9.8, ht / 8.4)
+    print(f"lidar trees {len(tx)} ({int(pine.sum())} evergreen), town {int((~in_forest[~drop]).sum())}")
 tree = lambda m: [round(float(v), 1) for t in zip(tx[m], tz_[m], scale[m]) for v in t]
 
 # ---------------------------------------------------------------- props + places
@@ -288,6 +354,9 @@ for r in places:
 for b, g in zip(buildings, bld_geoms):
     if b["name"] and b["name"] not in seen:
         seen.add(b["name"]); c = g.centroid; plist.append({"name": b["name"], "cat": b["kind"], "x": round(c.x, 1), "z": round(c.y, 1)})
+# named buildings (city hall, library, churches, schools) lead the list: the town map labels the first ones it has room for
+bnames = {b["name"] for b in buildings if b["name"]}
+plist.sort(key=lambda q: q["name"] not in bnames)
 labels = [{"name": w["name"], "cat": "water", "x": round(c.x, 1), "z": round(c.y, 1)} for w in water if w["name"]
           for c in [w["g"].intersection(WORLD).representative_point() if not w["g"].intersection(WORLD).is_empty else None] if c is not None]
 
@@ -296,7 +365,7 @@ HS, HO = 50.0, 100.0
 (np.clip((H + HO) * HS, 0, 65535).astype("<u2")).tofile(os.path.join(OUT, "heights.bytes"))
 meta = {"place": "Newport, Vermont", "originLat": LAT0, "originLon": LON0, "xmin": XMIN, "zmin": ZMIN, "xmax": XMAX, "zmax": ZMAX,
         "cell": CELL, "gw": GW, "gh": GH, "heightScale": HS, "heightOffset": HO, "lakeLevel": LAKE,
-        "attribution": "Map data (c) OpenStreetMap contributors, Overture Maps Foundation. Elevation: USGS 3DEP via Mapzen terrain tiles."}
+        "attribution": "Map data (c) OpenStreetMap contributors, Overture Maps Foundation. Elevation: USGS 3DEP via Mapzen terrain tiles. Aerial imagery: Vermont Center for Geographic Information."}
 data = {"meta": meta, "roads": roads, "nodes": nodes, "rails": rails_out, "buildings": buildings,
         "paths": [{"name": n, "cls": c, "width": w, "pts": [round(v, 2) for xz in ln.coords for v in xz]} for ln, w, n, c in paths],
         "trees": tree(~pine), "pines": tree(pine), "piers": piers, "poles": pts_of(("power_pole", "power_tower")),
