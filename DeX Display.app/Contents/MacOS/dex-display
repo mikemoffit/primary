@@ -42,7 +42,7 @@ SCREEN_OFF="0"
 AUDIO="1"
 UHID_KEYBOARD="0"
 WIFI_ADDR=""
-MODE="auto"          # auto | desktop | dex
+MODE="auto"          # auto | taskbar | windows | dex
 SHOW_HOME="1"        # let the phone put its home screen on the desktop
 
 load_settings() {
@@ -84,7 +84,7 @@ as_quote() { # escape a string for an AppleScript literal
 # info "message" — show a message with an OK button.
 info() {
   if ((GUI)); then
-    osascript -e "display dialog $(as_quote "$1") with title $(as_quote "$APP_NAME") buttons {\"OK\"} default button 1" >/dev/null 2>&1
+    osascript -e activate -e "display dialog $(as_quote "$1") with title $(as_quote "$APP_NAME") buttons {\"OK\"} default button 1" >/dev/null 2>&1
   else
     printf '\n%s\n' "$1"
   fi
@@ -97,7 +97,7 @@ ask() {
   if ((GUI)); then
     local buttons="" b
     for b in "$@"; do buttons+="${buttons:+, }$(as_quote "$b")"; done
-    osascript -e "button returned of (display dialog $(as_quote "$msg") with title $(as_quote "$APP_NAME") buttons {$buttons} default button ${#@})" 2>/dev/null
+    osascript -e activate -e "button returned of (display dialog $(as_quote "$msg") with title $(as_quote "$APP_NAME") buttons {$buttons} default button ${#@})" 2>/dev/null
   else
     printf '\n%s\n' "$msg" >&2
     pick "$@"
@@ -111,7 +111,7 @@ choose() {
     local items="" i
     for i in "$@"; do items+="${items:+, }$(as_quote "$i")"; done
     local r
-    r=$(osascript -e "choose from list {$items} with title $(as_quote "$APP_NAME") with prompt $(as_quote "$prompt") default items {$(as_quote "$1")}" 2>/dev/null)
+    r=$(osascript -e activate -e "choose from list {$items} with title $(as_quote "$APP_NAME") with prompt $(as_quote "$prompt") default items {$(as_quote "$1")}" 2>/dev/null)
     [[ "$r" == "false" ]] && r=""
     printf '%s' "$r"
   else
@@ -131,7 +131,7 @@ pick() { # terminal list picker
 # prompt_text "message" "default" — prints the entered text.
 prompt_text() {
   if ((GUI)); then
-    osascript -e "text returned of (display dialog $(as_quote "$1") with title $(as_quote "$APP_NAME") default answer $(as_quote "$2"))" 2>/dev/null
+    osascript -e activate -e "text returned of (display dialog $(as_quote "$1") with title $(as_quote "$APP_NAME") default answer $(as_quote "$2"))" 2>/dev/null
   else
     local reply
     printf '\n%s [%s]: ' "$1" "$2" >&2
@@ -306,14 +306,17 @@ Paired before? Make sure Wireless debugging is on (it turns off when the phone l
   done
 }
 
-# Sets RUN_MODE to "dex" (One UI 8+) or "desktop" (everything else).
+# Sets RUN_MODE: "dex" (One UI 8+: Samsung DeX), "taskbar" (older phones:
+# the Taskbar app's desktop on a simulated external display) or "windows"
+# (no phone app: app windows opened from a list on the Mac).
 pick_mode() {
   case "$MODE" in
-    dex|desktop) RUN_MODE=$MODE; return 0 ;;
+    dex|taskbar|windows) RUN_MODE=$MODE; return 0 ;;
+    desktop) RUN_MODE=windows; return 0 ;;   # name used by earlier versions
   esac
   local v
   v=$(one_ui_version "$SERIAL")
-  if [[ -n "$v" ]] && ((v >= 8)); then RUN_MODE=dex; else RUN_MODE=desktop; fi
+  if [[ -n "$v" ]] && ((v >= 8)); then RUN_MODE=dex; else RUN_MODE=taskbar; fi
 }
 
 # --------------------------------------------------------------- Wi-Fi -----
@@ -400,7 +403,8 @@ mac_resolution() {
 
 mode_label() {
   case "$MODE" in
-    desktop) echo "Desktop with app windows" ;;
+    taskbar) echo "Taskbar desktop" ;;
+    windows|desktop) echo "App windows, no taskbar" ;;
     dex) echo "Samsung DeX" ;;
     *) echo "Automatic" ;;
   esac
@@ -461,12 +465,14 @@ settings_menu() {
       Mode*)
         local m
         m=$(choose "Which kind of desktop?" \
-          "Automatic (DeX on One UI 8+, desktop otherwise)" \
-          "Desktop with app windows (any phone)" \
+          "Automatic (DeX on One UI 8+, Taskbar desktop otherwise)" \
+          "Taskbar desktop (uses the free Taskbar app on the phone)" \
+          "App windows, no taskbar (nothing installed on the phone)" \
           "Samsung DeX (One UI 8+ only)")
         case "$m" in
           Automatic*) MODE=auto ;;
-          Desktop*) MODE=desktop ;;
+          Taskbar*) MODE=taskbar ;;
+          App*) MODE=windows ;;
           Samsung*) MODE=dex ;;
         esac
         ;;
@@ -538,10 +544,10 @@ start_dex() {
   fi
   pick_device || return 1
   pick_mode
-  if [[ "$RUN_MODE" == "desktop" ]]; then
-    start_desktop
-    return
-  fi
+  case "$RUN_MODE" in
+    windows) start_desktop; return ;;
+    taskbar) start_taskbar; return ;;
+  esac
 
   local model
   model=$(device_model "$SERIAL")
@@ -564,10 +570,142 @@ start_dex() {
   return 0
 }
 
-# -------------------------------------------------------- desktop mode -----
+# -------------------------------------------------------- taskbar mode -----
+# For phones whose One UI can't put DeX on a virtual display (below 8).
+# Android's "Simulate secondary displays" developer setting creates an overlay
+# display that Android treats like an external monitor, so with "Force desktop
+# mode" on, the free Taskbar app (com.farmerbb.taskbar) puts its desktop on
+# it: a taskbar, a Start menu and resizable app windows. scrcpy then mirrors
+# that display, with control, to the Mac. (Approach from Taskbar's author.)
+
+TASKBAR_PKG="com.farmerbb.taskbar"
+OVERLAY_MARK="$CONF_DIR/overlay-display.on"
+
+taskbar_installed() {
+  adb -s "$SERIAL" shell pm path "$TASKBAR_PKG" 2>/dev/null | grep -q '^package:'
+}
+
+# Prints the ids of the phone's displays, one per line.
+display_ids() {
+  scrcpy --serial="$SERIAL" --list-displays 2>&1 | tr -d '\r' |
+    sed -nE 's/.*--display-id=([0-9]+).*/\1/p' | sort -n -u
+}
+
+# One-time setup. Returns 1 if the user has to do something first.
+setup_taskbar() {
+  while ! taskbar_installed; do
+    adb -s "$SERIAL" shell am start -a android.intent.action.VIEW \
+      -d "market://details?id=$TASKBAR_PKG" >/dev/null 2>&1
+    [[ "$(ask "The desktop's taskbar and Start menu come from Taskbar, a free, open-source app for the phone.
+
+Its Play Store page is now open on the phone: tap Install, then press Continue here." "Cancel" "Continue")" == "Continue" ]] || return 1
+  done
+
+  # Taskbar needs these to manage the desktop and show its taskbar. Granting
+  # them over adb saves doing it by hand on the phone.
+  adb -s "$SERIAL" shell pm grant "$TASKBAR_PKG" android.permission.WRITE_SECURE_SETTINGS >/dev/null 2>&1
+  adb -s "$SERIAL" shell appops set "$TASKBAR_PKG" SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1
+  adb -s "$SERIAL" shell appops set "$TASKBAR_PKG" GET_USAGE_STATS allow >/dev/null 2>&1
+
+  local s needs_restart=0
+  for s in enable_freeform_support force_resizable_activities force_desktop_mode_on_external_displays; do
+    if [[ "$(adb -s "$SERIAL" shell settings get global "$s" 2>/dev/null | tr -d '\r')" != "1" ]]; then
+      adb -s "$SERIAL" shell settings put global "$s" 1 >/dev/null 2>&1
+      [[ "$s" == force_desktop_mode_on_external_displays || "$s" == enable_freeform_support ]] && needs_restart=1
+    fi
+  done
+  if ((needs_restart)); then
+    local r
+    r=$(ask "Turned on Android's desktop mode (in Developer options). The phone needs to restart once for it to take effect.
+
+After it restarts, unlock it, turn Wireless debugging back on (Settings › Developer options), and open $APP_NAME again." "Cancel" "Restart phone now")
+    [[ "$r" == "Restart phone now" ]] && adb -s "$SERIAL" reboot >/dev/null 2>&1 &
+    return 1
+  fi
+
+  local key="TASKBAR_READY_${SERIAL//[^A-Za-z0-9]/_}"
+  if [[ ! -f "$CONF_DIR/$key" ]]; then
+    adb -s "$SERIAL" shell monkey -p "$TASKBAR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+    [[ "$(ask "Last step, once only. Taskbar is now open on the phone:
+
+1. Tap \"Desktop mode\" and turn it on.
+2. Follow the steps Taskbar shows. (If it asks you to choose a home app, choose Taskbar: it keeps showing your usual home screen on the phone.)
+
+Then press Continue." "Cancel" "Continue")" == "Continue" ]] || return 1
+    touch "$CONF_DIR/$key"
+  fi
+}
+
+remove_overlay_display() {
+  adb -s "${1:-$SERIAL}" shell settings delete global overlay_display_devices >/dev/null 2>&1
+  rm -f "$OVERLAY_MARK"
+}
+
+start_taskbar() {
+  setup_taskbar || return 1
+
+  # Clean up after a run that didn't exit normally.
+  [[ -f "$OVERLAY_MARK" ]] && { remove_overlay_display "$(cat "$OVERLAY_MARK")"; sleep 1; }
+
+  local before id i
+  before=$(display_ids)
+  echo "$SERIAL" >"$OVERLAY_MARK"
+  adb -s "$SERIAL" shell settings put global overlay_display_devices "$RESOLUTION/$DPI" >/dev/null 2>&1
+  for ((i = 0; i < 20; i++)); do
+    sleep 0.5
+    id=$(display_ids | grep -vxF -f <(printf '%s\n' $before) | head -n1)
+    [[ -n "$id" ]] && break
+  done
+  if [[ -z "$id" ]]; then
+    remove_overlay_display
+    info "The phone didn't create the desktop display. Check that it is unlocked, and that Developer options are on. Then try again.
+
+Log: $LOG"
+    return 1
+  fi
+
+  local model
+  model=$(device_model "$SERIAL")
+  ARGS=(
+    --serial="$SERIAL"
+    --display-id="$id"
+    --max-fps="$MAX_FPS"
+    --video-bit-rate="$BIT_RATE"
+    --window-title="Phone Desktop — ${model:-phone}"
+    --stay-awake
+  )
+  ((FULLSCREEN)) && ARGS+=(--fullscreen)
+  ((SCREEN_OFF)) && ARGS+=(--turn-screen-off)
+  ((AUDIO)) || ARGS+=(--no-audio)
+  ((UHID_KEYBOARD)) && ARGS+=(--keyboard=uhid)
+  write_log_header
+
+  notify "Starting the desktop… Close its window to stop."
+  local started=$SECONDS serial=$SERIAL
+  scrcpy "${ARGS[@]}" >>"$LOG" 2>&1 &
+  local pid=$!
+  keep_awake_while "$pid"
+  # Remove the desktop display when the window closes, even if this app is
+  # quit first.
+  (
+    while kill -0 "$pid" 2>/dev/null; do sleep 2; done
+    remove_overlay_display "$serial"
+  ) </dev/null >/dev/null 2>&1 &
+  wait "$pid"
+  local status=$?
+  remove_overlay_display "$serial"
+  if ((status != 0 && SECONDS - started < 15)); then
+    show_failure "The desktop"
+    return 1
+  fi
+  return 0
+}
+
+# -------------------------------------------------------- windows mode -----
 # A DeX-like desktop for phones without DeX-on-virtual-display (One UI < 8):
 # a virtual display in Android's desktop (freeform window) mode, plus a
 # launcher on the Mac that opens phone apps on it as resizable windows.
+# Used when the Taskbar app isn't wanted (Settings › Mode).
 
 # Turn on Android's own resizable-window support (Developer options:
 # "Enable freeform windows", "Force activities to be resizable" and

@@ -8,14 +8,13 @@ No cable or extra hardware is needed: everything runs over Wi-Fi, so it works ev
 
 ## How it works
 
-[scrcpy](https://github.com/Genymobile/scrcpy) is a free, open-source tool. It creates a second, desktop-sized screen on the phone and streams it to a window on the Mac. DeX Display adds the rest:
+[scrcpy](https://github.com/Genymobile/scrcpy) is a free, open-source tool. It shows a screen from the phone in a window on the Mac, and sends the Mac's keyboard and mouse back. DeX Display picks the best kind of desktop for your phone:
 
-- **Desktop mode (any phone with Android 10+, such as One UI 4.1):** the app turns on Android's built-in resizable app windows. A launcher on the Mac then opens any phone app on the desktop as a window. It looks and works like DeX, but it isn't Samsung's DeX.
-- **DeX mode (One UI 8 and later):** Samsung DeX itself runs in the window.
+- **Taskbar desktop (One UI below 8, such as One UI 4.1):** these phones can't show DeX without a real monitor. Instead, the app turns on Android's *Simulate secondary displays* developer setting, which the phone treats like an external monitor, and turns on Android's desktop mode. The free, open-source [Taskbar](https://github.com/farmerbb/Taskbar) app then puts a desktop on that display, with a **taskbar, a Start menu and resizable app windows**. This approach comes from Taskbar's own developer.
+- **Samsung DeX (One UI 8 and later):** real DeX runs in the window, with nothing to install on the phone.
+- **App windows, no taskbar:** apps open as windows from a list on the Mac, with nothing installed on the phone. Choose it in Settings › Mode.
 
-The app picks the mode by itself, based on your One UI version. You can change it in Settings.
-
-Nothing is installed on the phone. The connection stays on your local Wi-Fi.
+The connection stays on your local Wi-Fi.
 
 ## Requirements
 
@@ -44,28 +43,31 @@ The app finds the phone on the network by itself after that. Wireless debugging 
 
 ## Use it
 
-1. Open **DeX Display** and choose **Start desktop**.
-2. Pick the first app. The desktop window opens with that app in it.
-3. The app list stays open: pick another app to open it as a window on the desktop. Your recent apps are at the top with a ★.
-4. To close the list, press Cancel. The desktop keeps running, and opening DeX Display again brings the list back.
-5. To stop, close the desktop window or choose **■ Stop desktop**. Open apps go back to the phone's screen.
+Open **DeX Display** and choose **Start desktop**.
 
-From Terminal: `dex-display start`, `dex-display open` (app list), `dex-display open com.android.chrome`, `dex-display stop`, `dex-display pair`, `dex-display settings`, `dex-display doctor`.
+**The first time (Taskbar desktop),** the app walks you through setup and does most of it over Wi-Fi:
+1. It opens Taskbar's Play Store page on the phone. Tap **Install**, then **Continue** on the Mac.
+2. It turns on Android's desktop mode and asks to **restart the phone** once. After the restart, unlock the phone, turn **Wireless debugging** back on, and open DeX Display again.
+3. It opens Taskbar on the phone. Tap **Desktop mode**, turn it on, and follow Taskbar's steps. Then press **Continue** on the Mac.
 
-The first time, the app turns on Developer options › **Enable freeform windows**, **Force activities to be resizable** and **Force desktop mode**. If apps open full-size instead of in windows, restart the phone once.
+**After that,** Start desktop opens the desktop right away. Use the taskbar's Start button to open apps; they open as windows you can move and resize. Close the desktop window on the Mac to stop.
 
-With no charging cable, a phone would normally go to sleep after its screen timeout and freeze the desktop. While the desktop runs, the app sets the timeout to 30 minutes, and puts it back when you stop.
+While the desktop runs, a small copy of it may float on the phone's own screen; that's how Android draws a simulated display. The **Turn phone screen off** setting hides it.
+
+From Terminal: `dex-display start`, `dex-display stop`, `dex-display pair`, `dex-display settings`, `dex-display doctor`.
+
+With no charging cable, the phone would normally go to sleep after its screen timeout and freeze the desktop. While the desktop runs, the app sets the timeout to 30 minutes, and puts it back when you stop.
 
 ### Settings
 
-Resolution, text and icon size (DPI), frame rate, picture quality, full screen, phone screen off, sound on the Mac, keyboard mode, desktop or DeX mode, and whether the phone's home screen shows on the desktop.
+Resolution, text and icon size (DPI), frame rate, picture quality, full screen, phone screen off, sound on the Mac, keyboard mode, and the kind of desktop (Mode).
 
 ### Tips
 
 - **Text too big or too small?** Settings › Text and icon size. Lower numbers give more room. 160 suits most MacBook screens.
 - **Laggy picture?** Lower the picture quality (bit rate) or switch to 30 fps. Being close to the Wi-Fi router helps.
 - **Useful scrcpy shortcuts** (⌘ is the scrcpy key): ⌘F full screen, ⌘C / ⌘V copy and paste between the Mac and the phone, ⌘H home, ⌘B back.
-- **Odd-looking desktop, or a second home screen?** Turn off Settings › Show the phone's home screen on the desktop.
+- **Odd-looking desktop, or a second home screen (App windows mode)?** Turn off Settings › Show the phone's home screen on the desktop.
 - **Something wrong?** Run `dex-display doctor`, and check the log at `~/Library/Application Support/DeX Display/last-run.log`.
 
 ## Troubleshooting
@@ -75,7 +77,9 @@ Resolution, text and icon size (DPI), frame rate, picture quality, full screen, 
 | "No phone found" | Check that Wireless debugging is on and the phone and Mac are on the same Wi-Fi. Then press Retry |
 | Pairing fails | The code changes every time the pairing screen opens. Use the newest code, and the port shown under it |
 | Apps open full-size, not in windows | Restart the phone once after the first run, so Android applies the window settings |
-| An app won't open on the desktop | Some apps only run on the phone's main screen. Try it again from the app list, or use it on the phone |
+| Desktop shows without a taskbar | Open Taskbar on the phone, check that **Desktop mode** is on, then close the desktop window and start it again |
+| "The phone didn't create the desktop display" | Unlock the phone and check that Developer options are still on, then try again |
+| An app won't open on the desktop | Some apps only run on the phone's main screen. Try opening it again, or use it on the phone |
 | macOS says the app can't be opened | Right-click the app › Open, or rerun `./scripts/install.sh`, which clears the quarantine flag |
 
 ## Project layout
