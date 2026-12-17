@@ -1,0 +1,1027 @@
+#!/bin/bash
+# DeX Display — use this Mac as a desktop screen for a Galaxy phone.
+#
+# How it works: scrcpy (3.0+) creates a second, *virtual* display on the phone
+# and streams it to a window on the Mac, sending the Mac's keyboard and mouse
+# back. Two modes:
+#   desktop  (any Android 10+ phone, e.g. One UI 4.1) — a DeX-like desktop:
+#            phone apps open on the virtual display as resizable windows,
+#            picked from a launcher on the Mac.
+#   dex      (One UI 8+) — Samsung DeX itself runs on the virtual display.
+#
+# Double-click the app for menus, or run it from Terminal:
+#   dex-display                 show the menu (or the terminal menu)
+#   dex-display start           start the desktop (or DeX) right away
+#   dex-display open            open another app on the running desktop
+#   dex-display stop            close the running desktop
+#   dex-display wifi            switch a USB-connected phone to Wi-Fi
+#   dex-display pair            pair over Wi-Fi (Wireless debugging)
+#   dex-display settings        change resolution, DPI and other options
+#   dex-display doctor          print what is installed and connected
+
+set -u
+
+# Apps started from Finder get a minimal PATH.
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+
+APP_NAME="DeX Display"
+CONF_DIR="${DEX_DISPLAY_HOME:-$HOME/Library/Application Support/DeX Display}"
+CONF="$CONF_DIR/settings.conf"
+LOG="$CONF_DIR/last-run.log"
+STATE="$CONF_DIR/running.state"     # PID, serial and display id of a running desktop
+RECENTS="$CONF_DIR/recent-apps"     # package names, most recent first
+
+# ---------------------------------------------------------------- settings --
+
+RESOLUTION="1920x1080"
+DPI="160"
+MAX_FPS="60"
+BIT_RATE="16M"
+FULLSCREEN="0"
+SCREEN_OFF="0"
+AUDIO="1"
+UHID_KEYBOARD="0"
+WIFI_ADDR=""
+MODE="auto"          # auto | taskbar | windows | dex
+SHOW_HOME="1"        # let the phone put its home screen on the desktop
+
+load_settings() {
+  mkdir -p "$CONF_DIR"
+  # The file is written only by save_settings below.
+  # shellcheck disable=SC1090
+  [[ -f "$CONF" ]] && source "$CONF"
+}
+
+save_settings() {
+  mkdir -p "$CONF_DIR"
+  cat >"$CONF" <<EOF
+RESOLUTION="$RESOLUTION"
+DPI="$DPI"
+MAX_FPS="$MAX_FPS"
+BIT_RATE="$BIT_RATE"
+FULLSCREEN="$FULLSCREEN"
+SCREEN_OFF="$SCREEN_OFF"
+AUDIO="$AUDIO"
+UHID_KEYBOARD="$UHID_KEYBOARD"
+WIFI_ADDR="$WIFI_ADDR"
+MODE="$MODE"
+SHOW_HOME="$SHOW_HOME"
+EOF
+}
+
+# ------------------------------------------------------------------- UI ----
+# GUI mode uses AppleScript dialogs; terminal mode uses plain prompts.
+
+GUI=1
+if [[ -t 0 && -t 1 ]] || ! command -v osascript >/dev/null 2>&1; then GUI=0; fi
+[[ "${DEX_DISPLAY_CLI:-0}" == "1" ]] && GUI=0
+
+as_quote() { # escape a string for an AppleScript literal
+  local s=${1//\\/\\\\}
+  printf '"%s"' "${s//\"/\\\"}"
+}
+
+# info "message" — show a message with an OK button.
+info() {
+  if ((GUI)); then
+    osascript -e activate -e "display dialog $(as_quote "$1") with title $(as_quote "$APP_NAME") buttons {\"OK\"} default button 1" >/dev/null 2>&1
+  else
+    printf '\n%s\n' "$1"
+  fi
+}
+
+# ask "message" "Button A" "Button B" ... — prints the chosen button
+# (empty if cancelled). The last button is the default.
+ask() {
+  local msg=$1; shift
+  if ((GUI)); then
+    local buttons="" b
+    for b in "$@"; do buttons+="${buttons:+, }$(as_quote "$b")"; done
+    osascript -e activate -e "button returned of (display dialog $(as_quote "$msg") with title $(as_quote "$APP_NAME") buttons {$buttons} default button ${#@})" 2>/dev/null
+  else
+    printf '\n%s\n' "$msg" >&2
+    pick "$@"
+  fi
+}
+
+# choose "prompt" item... — prints the chosen item (empty if cancelled).
+choose() {
+  local prompt=$1; shift
+  if ((GUI)); then
+    local items="" i
+    for i in "$@"; do items+="${items:+, }$(as_quote "$i")"; done
+    local r
+    r=$(osascript -e activate -e "choose from list {$items} with title $(as_quote "$APP_NAME") with prompt $(as_quote "$prompt") default items {$(as_quote "$1")}" 2>/dev/null)
+    [[ "$r" == "false" ]] && r=""
+    printf '%s' "$r"
+  else
+    printf '\n%s\n' "$prompt" >&2
+    pick "$@"
+  fi
+}
+
+pick() { # terminal list picker
+  local n=1 i reply
+  for i in "$@"; do printf '  %d) %s\n' "$n" "$i" >&2; n=$((n + 1)); done
+  printf 'Choose [1-%d, Enter to cancel]: ' "$#" >&2
+  read -r reply || return 0
+  [[ "$reply" =~ ^[0-9]+$ ]] && ((reply >= 1 && reply <= $#)) && printf '%s' "${!reply}"
+}
+
+# prompt_text "message" "default" — prints the entered text.
+prompt_text() {
+  if ((GUI)); then
+    osascript -e activate -e "text returned of (display dialog $(as_quote "$1") with title $(as_quote "$APP_NAME") default answer $(as_quote "$2"))" 2>/dev/null
+  else
+    local reply
+    printf '\n%s [%s]: ' "$1" "$2" >&2
+    read -r reply || return 0
+    printf '%s' "${reply:-$2}"
+  fi
+}
+
+notify() {
+  if ((GUI)); then
+    osascript -e "display notification $(as_quote "$1") with title $(as_quote "$APP_NAME")" >/dev/null 2>&1
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+# --------------------------------------------------------- dependencies ----
+# The app downloads scrcpy's official static macOS build (which includes adb)
+# into Application Support on first run: no Homebrew or Terminal needed.
+
+SCRCPY_VERSION="v5.1"
+# shellcheck disable=SC2034  # read indirectly in download_tools
+SCRCPY_SHA256_x86_64="54a6b3184c72d6fb1a0dda7cb1f38cc6c83ea76f1d8d5ff221fe1a6870a2af93"
+# shellcheck disable=SC2034
+SCRCPY_SHA256_aarch64="7b7a3323ab4936bcfee60b4312c58406a8367339f528f5d3a0b871798a8eaa26"
+TOOLS_DIR="$CONF_DIR/scrcpy-$SCRCPY_VERSION"
+
+use_bundled_tools() {
+  if [[ -x "$TOOLS_DIR/scrcpy" && -x "$TOOLS_DIR/adb" ]]; then
+    export PATH="$TOOLS_DIR:$PATH"
+    export ADB="$TOOLS_DIR/adb"
+    return 0
+  fi
+  return 1
+}
+
+mac_arch() {
+  # Apple silicon reports arm64 (even under Rosetta, hw.optional.arm64 is 1).
+  if [[ "$(uname -m)" == "arm64" || "$(sysctl -n hw.optional.arm64 2>/dev/null)" == "1" ]]; then
+    echo aarch64
+  else
+    echo x86_64
+  fi
+}
+
+sha256_of() {
+  if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1"; else sha256sum "$1"; fi | awk '{print $1}'
+}
+
+download_tools() {
+  local arch url sum_var expected tmp
+  arch=$(mac_arch)
+  url="https://github.com/Genymobile/scrcpy/releases/download/$SCRCPY_VERSION/scrcpy-macos-$arch-$SCRCPY_VERSION.tar.gz"
+  sum_var="SCRCPY_SHA256_$arch"
+  expected=${!sum_var}
+
+  mkdir -p "$CONF_DIR"
+  tmp=$(mktemp -d "$CONF_DIR/download.XXXXXX")
+  notify "Downloading scrcpy (about 14 MB)…"
+  if ! curl -fsSL --retry 3 -o "$tmp/scrcpy.tar.gz" "$url"; then
+    rm -rf "$tmp"
+    info "Couldn't download scrcpy. Check this Mac's internet connection and try again.
+
+($url)"
+    return 1
+  fi
+  if [[ "$(sha256_of "$tmp/scrcpy.tar.gz")" != "$expected" ]]; then
+    rm -rf "$tmp"
+    info "The scrcpy download didn't match its published checksum, so it wasn't installed. Try again later."
+    return 1
+  fi
+  tar -xzf "$tmp/scrcpy.tar.gz" -C "$tmp" &&
+    rm -rf "$TOOLS_DIR" &&
+    mv "$tmp/scrcpy-macos-$arch-$SCRCPY_VERSION" "$TOOLS_DIR"
+  rm -rf "$tmp"
+  # Old versions are no longer needed.
+  find "$CONF_DIR" -maxdepth 1 -type d -name 'scrcpy-v*' ! -path "$TOOLS_DIR" -exec rm -rf {} + 2>/dev/null
+  use_bundled_tools || { info "Couldn't unpack scrcpy into $TOOLS_DIR."; return 1; }
+  notify "scrcpy is ready."
+}
+
+ensure_deps() {
+  use_bundled_tools && return 0
+  [[ "$(ask "$APP_NAME needs scrcpy, a free open-source tool that shows the phone's screen on the Mac. It also includes adb, which talks to the phone.
+
+Download it now? (about 14 MB, from scrcpy's official GitHub releases)" "Cancel" "Download")" == "Download" ]] || return 1
+  download_tools
+}
+
+# --------------------------------------------------------------- device ----
+
+# Lines of "serial<TAB>state" from adb.
+adb_list() { adb devices 2>/dev/null | awk 'NR>1 && NF>=2 {print $1 "\t" $2}'; }
+
+device_model() { adb -s "$1" shell getprop ro.product.model 2>/dev/null | tr -d '\r'; }
+
+one_ui_version() {
+  # ro.build.version.oneui: e.g. 80000 for One UI 8.0. Empty on non-Samsung.
+  local v
+  v=$(adb -s "$1" shell getprop ro.build.version.oneui 2>/dev/null | tr -d '\r')
+  [[ "$v" =~ ^[0-9]+$ ]] && echo $((v / 10000))
+}
+
+# Addresses of phones advertising Wireless debugging on this network
+# (Wireless debugging picks a new port each time it is turned on).
+mdns_addrs() {
+  adb mdns services 2>/dev/null | tr -d '
+' |
+    awk '/_adb-tls-connect/ {for (i = 1; i <= NF; i++) if ($i ~ /^[0-9.]+:[0-9]+$/) print $i}'
+}
+
+# Reconnect to a phone paired earlier. Returns 0 if one is now connected.
+try_wifi_reconnect() {
+  local addr
+  for addr in $WIFI_ADDR $(mdns_addrs); do
+    adb connect "$addr" >/dev/null 2>&1
+  done
+  sleep 1
+  adb_list | grep -q "	device$"
+}
+
+# Sets SERIAL to a ready device, or returns 1.
+pick_device() {
+  SERIAL=""
+  local tries=0
+  while :; do
+    local ready unauthorized
+    ready=$(adb_list | awk -F'\t' '$2=="device" {print $1}')
+    unauthorized=$(adb_list | awk -F'\t' '$2=="unauthorized" {print $1}')
+
+    if [[ -z "$ready" && $tries -eq 0 ]] && try_wifi_reconnect; then
+      continue
+    fi
+    tries=$((tries + 1))
+
+    if [[ -n "$ready" ]]; then
+      local count
+      count=$(printf '%s\n' "$ready" | wc -l | tr -d ' ')
+      if ((count == 1)); then
+        SERIAL=$ready
+      else
+        local items=() s
+        while IFS= read -r s; do items+=("$(device_model "$s") — $s"); done <<<"$ready"
+        local choice
+        choice=$(choose "More than one phone is connected. Which one?" "${items[@]}")
+        [[ -z "$choice" ]] && return 1
+        SERIAL=${choice##* — }
+      fi
+      if [[ "$SERIAL" == *:* && "$SERIAL" != "$WIFI_ADDR" ]]; then
+        WIFI_ADDR=$SERIAL
+        save_settings
+      fi
+      return 0
+    fi
+
+    local r
+    if [[ -n "$unauthorized" ]]; then
+      r=$(ask "Your phone is connected but hasn't allowed this Mac yet.
+
+Unlock the phone and tap Allow on the \"Allow USB debugging?\" prompt (tick \"Always allow from this computer\"). Then press Retry." "Cancel" "Retry")
+    else
+      r=$(ask "No phone found. The phone connects over Wi-Fi, no cable needed:
+
+1. On the phone: Settings › About phone › Software information › tap Build number 7 times to turn on Developer options.
+2. Settings › Developer options › turn on Wireless debugging. Keep the phone on the same Wi-Fi as this Mac.
+3. Choose Pair, and follow the steps (only needed once).
+
+Paired before? Make sure Wireless debugging is on (it turns off when the phone leaves Wi-Fi or restarts), then press Retry." "Cancel" "Pair" "Retry")
+      [[ "$r" == "Pair" ]] && { wifi_pair || true; tries=0; continue; }
+    fi
+    [[ "$r" == "Retry" ]] || return 1
+  done
+}
+
+# Sets RUN_MODE: "dex" (One UI 8+: Samsung DeX), "taskbar" (older phones:
+# the Taskbar app's desktop on a simulated external display) or "windows"
+# (no phone app: app windows opened from a list on the Mac).
+pick_mode() {
+  case "$MODE" in
+    dex|taskbar|windows) RUN_MODE=$MODE; return 0 ;;
+    desktop) RUN_MODE=windows; return 0 ;;   # name used by earlier versions
+  esac
+  local v
+  v=$(one_ui_version "$SERIAL")
+  if [[ -n "$v" ]] && ((v >= 8)); then RUN_MODE=dex; else RUN_MODE=taskbar; fi
+}
+
+# --------------------------------------------------------------- Wi-Fi -----
+
+phone_ip() {
+  adb -s "$1" shell ip -f inet addr show wlan0 2>/dev/null | tr -d '\r' |
+    awk '/inet / {sub(/\/.*/, "", $2); print $2; exit}'
+}
+
+# Switch a USB-connected phone to adb over Wi-Fi (port 5555).
+wifi_switch() {
+  pick_device || return 1
+  if [[ "$SERIAL" == *:* ]]; then
+    info "This phone is already connected over Wi-Fi ($SERIAL)."
+    return 0
+  fi
+  local ip
+  ip=$(phone_ip "$SERIAL")
+  if [[ -z "$ip" ]]; then
+    info "Couldn't find the phone's Wi-Fi address. Make sure Wi-Fi is on and the phone is on the same network as this Mac."
+    return 1
+  fi
+  adb -s "$SERIAL" tcpip 5555 >/dev/null 2>&1
+  sleep 2
+  if adb connect "$ip:5555" 2>&1 | grep -q "connected"; then
+    WIFI_ADDR="$ip:5555"
+    save_settings
+    info "Connected over Wi-Fi at $WIFI_ADDR. You can unplug the cable.
+
+$APP_NAME will reconnect to this address next time. If the phone restarts, plug it in and switch to Wi-Fi again."
+  else
+    info "Couldn't connect to $ip:5555. Check that the phone and Mac are on the same Wi-Fi network."
+    return 1
+  fi
+}
+
+# Pair with Android 11+ Wireless debugging (no cable needed).
+wifi_pair() {
+  info "Pair this Mac with the phone (needed once):
+
+On the phone: Settings › Developer options › Wireless debugging › turn it on, then tap \"Pair device with pairing code\".
+
+Keep that screen open: it shows a six-digit code and an IP address with a port."
+  local pair_addr code
+  pair_addr=$(prompt_text "IP address and port shown under the code (e.g. 192.168.1.20:37123):" "")
+  [[ -z "$pair_addr" ]] && return 1
+  code=$(prompt_text "Six-digit Wi-Fi pairing code:" "")
+  [[ -z "$code" ]] && return 1
+  if ! adb pair "$pair_addr" "$code" 2>&1 | grep -qi "success"; then
+    info "Pairing failed. Check the address and code and try again (the code changes each time you open the pairing screen), and make sure the phone and Mac are on the same Wi-Fi."
+    return 1
+  fi
+
+  # adb usually connects to a freshly paired phone by itself; if not, find
+  # it on the network, and only then ask.
+  local i addr
+  for ((i = 0; i < 5; i++)); do
+    addr=$(adb_list | awk -F'\t' -v ip="${pair_addr%:*}" '$2=="device" && index($1, ip ":")==1 {print $1; exit}')
+    [[ -n "$addr" ]] && break
+    for addr in $(mdns_addrs); do
+      [[ "${addr%:*}" == "${pair_addr%:*}" ]] && adb connect "$addr" >/dev/null 2>&1
+    done
+    addr=""
+    sleep 1
+  done
+  if [[ -z "$addr" ]]; then
+    addr=$(prompt_text "Paired! Now enter the IP address and port shown at the top of the Wireless debugging screen (not the pairing port):" "${pair_addr%:*}:")
+    [[ -z "$addr" ]] && return 1
+    adb connect "$addr" 2>&1 | grep -q "connected" || { info "Couldn't connect to $addr."; return 1; }
+  fi
+  WIFI_ADDR="$addr"
+  save_settings
+  notify "Paired and connected over Wi-Fi."
+}
+
+# ------------------------------------------------------------- settings ----
+
+mac_resolution() {
+  # Points (not pixels) of the main screen, e.g. 1440x900 on a 13" MacBook.
+  system_profiler SPDisplaysDataType 2>/dev/null |
+    awk -F': ' '/UI Looks like|Resolution/ {print $2; exit}' |
+    sed -nE 's/^([0-9]+) x ([0-9]+).*/\1x\2/p'
+}
+
+mode_label() {
+  case "$MODE" in
+    taskbar) echo "Taskbar desktop" ;;
+    windows|desktop) echo "App windows, no taskbar" ;;
+    dex) echo "Samsung DeX" ;;
+    *) echo "Automatic" ;;
+  esac
+}
+
+onoff() { [[ "$1" == "1" ]] && echo On || echo Off; }
+
+settings_menu() {
+  while :; do
+    local c
+    c=$(choose "Settings" \
+      "Resolution: $RESOLUTION" \
+      "Text and icon size (DPI): $DPI" \
+      "Frame rate: $MAX_FPS fps" \
+      "Video quality (bit rate): $BIT_RATE" \
+      "Full screen: $(onoff "$FULLSCREEN")" \
+      "Turn phone screen off while in DeX: $(onoff "$SCREEN_OFF")" \
+      "Play phone audio on Mac: $(onoff "$AUDIO")" \
+      "Physical keyboard mode (UHID): $(onoff "$UHID_KEYBOARD")" \
+      "Mode: $(mode_label)" \
+      "Show the phone's home screen on the desktop: $(onoff "$SHOW_HOME")" \
+      "Forget saved Wi-Fi phone${WIFI_ADDR:+ ($WIFI_ADDR)}" \
+      "Done")
+    case "$c" in
+      Resolution*)
+        local mac r
+        mac=$(mac_resolution)
+        r=$(choose "DeX resolution (the window can still be resized):" \
+          "1920x1080" "1680x1050" "1440x900" "2560x1440" "2560x1600" "1280x800" \
+          ${mac:+"$mac (this Mac's screen)"} "Custom…")
+        if [[ "$r" == "Custom…" ]]; then
+          r=$(prompt_text "Resolution as WIDTHxHEIGHT:" "$RESOLUTION")
+        fi
+        r=${r%% *}
+        [[ "$r" =~ ^[0-9]{3,4}x[0-9]{3,4}$ ]] && RESOLUTION=$r
+        ;;
+      Text*)
+        local d
+        d=$(choose "Lower = smaller text and more room. 160 suits most MacBook screens." \
+          "120" "140" "160" "190" "220" "260")
+        [[ -n "$d" ]] && DPI=$d
+        ;;
+      Frame*)
+        local f
+        f=$(choose "Frame rate:" "60" "30")
+        [[ -n "$f" ]] && MAX_FPS=$f
+        ;;
+      Video*)
+        local b
+        b=$(choose "Higher looks sharper; lower is smoother over a weak Wi-Fi connection." \
+          "8M" "16M" "24M" "32M")
+        [[ -n "$b" ]] && BIT_RATE=$b
+        ;;
+      Full*) FULLSCREEN=$((1 - FULLSCREEN)) ;;
+      Turn*) SCREEN_OFF=$((1 - SCREEN_OFF)) ;;
+      Play*) AUDIO=$((1 - AUDIO)) ;;
+      Physical*) UHID_KEYBOARD=$((1 - UHID_KEYBOARD)) ;;
+      Mode*)
+        local m
+        m=$(choose "Which kind of desktop?" \
+          "Automatic (DeX on One UI 8+, Taskbar desktop otherwise)" \
+          "Taskbar desktop (uses the free Taskbar app on the phone)" \
+          "App windows, no taskbar (nothing installed on the phone)" \
+          "Samsung DeX (One UI 8+ only)")
+        case "$m" in
+          Automatic*) MODE=auto ;;
+          Taskbar*) MODE=taskbar ;;
+          App*) MODE=windows ;;
+          Samsung*) MODE=dex ;;
+        esac
+        ;;
+      Show*) SHOW_HOME=$((1 - SHOW_HOME)) ;;
+      Forget*) WIFI_ADDR="" ;;
+      *) save_settings; return 0 ;;
+    esac
+    save_settings
+  done
+}
+
+# ---------------------------------------------------------------- start ----
+
+scrcpy_args() {
+  local title=$1 start_app=${2:-}
+  ARGS=(
+    --serial="$SERIAL"
+    --new-display="$RESOLUTION/$DPI"
+    --no-vd-destroy-content            # apps move back to the phone on exit
+    --max-fps="$MAX_FPS"
+    --video-bit-rate="$BIT_RATE"
+    --window-title="$title"
+    --stay-awake
+  )
+  [[ -n "$start_app" ]] && ARGS+=(--start-app="$start_app")
+  [[ "$RUN_MODE" == "desktop" ]] && ((!SHOW_HOME)) && ARGS+=(--no-vd-system-decorations)
+  ((FULLSCREEN)) && ARGS+=(--fullscreen)
+  ((SCREEN_OFF)) && ARGS+=(--turn-screen-off)
+  ((AUDIO)) || ARGS+=(--no-audio)
+  ((UHID_KEYBOARD)) && ARGS+=(--keyboard=uhid)
+  return 0
+}
+
+write_log_header() {
+  mkdir -p "$CONF_DIR"
+  {
+    echo "# $(date)"
+    printf 'scrcpy'; printf ' %q' "${ARGS[@]}"; echo
+  } >"$LOG"
+}
+
+# Explain a scrcpy failure from the log.
+show_failure() {
+  local what=$1 tail_log hint=""
+  tail_log=$(grep -iE 'error|warn|exception' "$LOG" | tail -n 6)
+  [[ -z "$tail_log" ]] && tail_log=$(tail -n 6 "$LOG")
+  if grep -qiE "new-display|virtual display" "$LOG"; then
+    hint="
+
+This usually means the phone can't create a virtual display (Android 10 or later is needed)."
+  elif grep -qiE "unknown option|unrecognized option" "$LOG"; then
+    hint="
+
+Your scrcpy may be out of date. Delete the folder $TOOLS_DIR and open $APP_NAME again to download it fresh."
+  fi
+  info "$what couldn't start.$hint
+
+Details:
+$tail_log
+
+Full log: $LOG"
+}
+
+start_dex() {
+  ensure_deps || return 1
+  if desktop_running; then
+    desktop_launcher
+    return
+  fi
+  pick_device || return 1
+  pick_mode
+  case "$RUN_MODE" in
+    windows) start_desktop; return ;;
+    taskbar) start_taskbar; return ;;
+  esac
+
+  local model
+  model=$(device_model "$SERIAL")
+  scrcpy_args "Samsung DeX — ${model:-phone}"
+  write_log_header
+
+  notify "Starting DeX on ${model:-your phone}… Close the window to stop."
+  local started=$SECONDS
+  scrcpy "${ARGS[@]}" >>"$LOG" 2>&1 &
+  local pid=$!
+  keep_awake_while "$pid"
+  wait "$pid"
+  local status=$?
+
+  # A quick non-zero exit means it never really started: show why.
+  if ((status != 0 && SECONDS - started < 15)); then
+    show_failure "DeX"
+    return 1
+  fi
+  return 0
+}
+
+# -------------------------------------------------------- taskbar mode -----
+# For phones whose One UI can't put DeX on a virtual display (below 8).
+# Android's "Simulate secondary displays" developer setting creates an overlay
+# display that Android treats like an external monitor, so with "Force desktop
+# mode" on, the free Taskbar app (com.farmerbb.taskbar) puts its desktop on
+# it: a taskbar, a Start menu and resizable app windows. scrcpy then mirrors
+# that display, with control, to the Mac. (Approach from Taskbar's author.)
+
+TASKBAR_PKG="com.farmerbb.taskbar"
+OVERLAY_MARK="$CONF_DIR/overlay-display.on"
+
+taskbar_installed() {
+  adb -s "$SERIAL" shell pm path "$TASKBAR_PKG" 2>/dev/null | grep -q '^package:'
+}
+
+# Prints the ids of the phone's displays, one per line.
+display_ids() {
+  scrcpy --serial="$SERIAL" --list-displays 2>&1 | tr -d '\r' |
+    sed -nE 's/.*--display-id=([0-9]+).*/\1/p' | sort -n -u
+}
+
+# One-time setup. Returns 1 if the user has to do something first.
+setup_taskbar() {
+  while ! taskbar_installed; do
+    adb -s "$SERIAL" shell am start -a android.intent.action.VIEW \
+      -d "market://details?id=$TASKBAR_PKG" >/dev/null 2>&1
+    [[ "$(ask "The desktop's taskbar and Start menu come from Taskbar, a free, open-source app for the phone.
+
+Its Play Store page is now open on the phone: tap Install, then press Continue here." "Cancel" "Continue")" == "Continue" ]] || return 1
+  done
+
+  # Taskbar needs these to manage the desktop and show its taskbar. Granting
+  # them over adb saves doing it by hand on the phone.
+  adb -s "$SERIAL" shell pm grant "$TASKBAR_PKG" android.permission.WRITE_SECURE_SETTINGS >/dev/null 2>&1
+  adb -s "$SERIAL" shell appops set "$TASKBAR_PKG" SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1
+  adb -s "$SERIAL" shell appops set "$TASKBAR_PKG" GET_USAGE_STATS allow >/dev/null 2>&1
+
+  local s needs_restart=0
+  for s in enable_freeform_support force_resizable_activities force_desktop_mode_on_external_displays; do
+    if [[ "$(adb -s "$SERIAL" shell settings get global "$s" 2>/dev/null | tr -d '\r')" != "1" ]]; then
+      adb -s "$SERIAL" shell settings put global "$s" 1 >/dev/null 2>&1
+      [[ "$s" == force_desktop_mode_on_external_displays || "$s" == enable_freeform_support ]] && needs_restart=1
+    fi
+  done
+  if ((needs_restart)); then
+    local r
+    r=$(ask "Turned on Android's desktop mode (in Developer options). The phone needs to restart once for it to take effect.
+
+After it restarts, unlock it, turn Wireless debugging back on (Settings › Developer options), and open $APP_NAME again." "Cancel" "Restart phone now")
+    [[ "$r" == "Restart phone now" ]] && adb -s "$SERIAL" reboot >/dev/null 2>&1 &
+    return 1
+  fi
+
+  local key="TASKBAR_READY_${SERIAL//[^A-Za-z0-9]/_}"
+  if [[ ! -f "$CONF_DIR/$key" ]]; then
+    adb -s "$SERIAL" shell monkey -p "$TASKBAR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+    [[ "$(ask "Last step, once only. Taskbar is now open on the phone:
+
+1. Tap \"Desktop mode\" and turn it on.
+2. Follow the steps Taskbar shows. (If it asks you to choose a home app, choose Taskbar: it keeps showing your usual home screen on the phone.)
+
+Then press Continue." "Cancel" "Continue")" == "Continue" ]] || return 1
+    touch "$CONF_DIR/$key"
+  fi
+}
+
+remove_overlay_display() {
+  adb -s "${1:-$SERIAL}" shell settings delete global overlay_display_devices >/dev/null 2>&1
+  rm -f "$OVERLAY_MARK"
+}
+
+start_taskbar() {
+  setup_taskbar || return 1
+
+  # Clean up after a run that didn't exit normally.
+  [[ -f "$OVERLAY_MARK" ]] && { remove_overlay_display "$(cat "$OVERLAY_MARK")"; sleep 1; }
+
+  local before id i
+  before=$(display_ids)
+  echo "$SERIAL" >"$OVERLAY_MARK"
+  adb -s "$SERIAL" shell settings put global overlay_display_devices "$RESOLUTION/$DPI" >/dev/null 2>&1
+  for ((i = 0; i < 20; i++)); do
+    sleep 0.5
+    id=$(display_ids | grep -vxF -f <(printf '%s\n' $before) | head -n1)
+    [[ -n "$id" ]] && break
+  done
+  if [[ -z "$id" ]]; then
+    remove_overlay_display
+    info "The phone didn't create the desktop display. Check that it is unlocked, and that Developer options are on. Then try again.
+
+Log: $LOG"
+    return 1
+  fi
+
+  local model
+  model=$(device_model "$SERIAL")
+  ARGS=(
+    --serial="$SERIAL"
+    --display-id="$id"
+    --max-fps="$MAX_FPS"
+    --video-bit-rate="$BIT_RATE"
+    --window-title="Phone Desktop — ${model:-phone}"
+    --stay-awake
+  )
+  ((FULLSCREEN)) && ARGS+=(--fullscreen)
+  ((SCREEN_OFF)) && ARGS+=(--turn-screen-off)
+  ((AUDIO)) || ARGS+=(--no-audio)
+  ((UHID_KEYBOARD)) && ARGS+=(--keyboard=uhid)
+  write_log_header
+
+  notify "Starting the desktop… Close its window to stop."
+  local started=$SECONDS serial=$SERIAL
+  scrcpy "${ARGS[@]}" >>"$LOG" 2>&1 &
+  local pid=$!
+  keep_awake_while "$pid"
+  # Remove the desktop display when the window closes, even if this app is
+  # quit first.
+  (
+    while kill -0 "$pid" 2>/dev/null; do sleep 2; done
+    remove_overlay_display "$serial"
+  ) </dev/null >/dev/null 2>&1 &
+  wait "$pid"
+  local status=$?
+  remove_overlay_display "$serial"
+  if ((status != 0 && SECONDS - started < 15)); then
+    show_failure "The desktop"
+    return 1
+  fi
+  return 0
+}
+
+# -------------------------------------------------------- windows mode -----
+# A DeX-like desktop for phones without DeX-on-virtual-display (One UI < 8):
+# a virtual display in Android's desktop (freeform window) mode, plus a
+# launcher on the Mac that opens phone apps on it as resizable windows.
+# Used when the Taskbar app isn't wanted (Settings › Mode).
+
+# Turn on Android's own resizable-window support (Developer options:
+# "Enable freeform windows", "Force activities to be resizable" and
+# "Force desktop mode"). Shell may write these; nothing needs root.
+enable_freeform() {
+  local s changed=0
+  for s in enable_freeform_support force_resizable_activities force_desktop_mode_on_external_displays; do
+    if [[ "$(adb -s "$SERIAL" shell settings get global "$s" 2>/dev/null | tr -d '\r')" != "1" ]]; then
+      adb -s "$SERIAL" shell settings put global "$s" 1 >/dev/null 2>&1
+      changed=1
+    fi
+  done
+  if ((changed)); then
+    info "Turned on the phone's resizable app windows (in Developer options).
+
+If apps open full-size instead of in windows, restart the phone once and start the desktop again."
+  fi
+}
+
+# Prints "Label<TAB>package" for each launchable app, sorted by label.
+list_apps() {
+  scrcpy --serial="$SERIAL" --list-apps 2>&1 | tr -d '\r' |
+    sed -nE 's/^[[:space:]]*[-*][[:space:]]+(.*[^[:space:]])[[:space:]]{2,}([A-Za-z0-9_.]+)[[:space:]]*$/\1\t\2/p' |
+    sort -f -u
+}
+
+apps_cache() { echo "$CONF_DIR/apps-${SERIAL//[^A-Za-z0-9]/_}.tsv"; }
+
+load_apps() {
+  local cache
+  cache=$(apps_cache)
+  if [[ ! -s "$cache" || "${1:-}" == "refresh" ]]; then
+    notify "Loading the phone's apps…"
+    list_apps >"$cache.tmp" && [[ -s "$cache.tmp" ]] && mv "$cache.tmp" "$cache"
+    rm -f "$cache.tmp"
+  fi
+  [[ -s "$cache" ]]
+}
+
+remember_app() {
+  local pkg=$1
+  mkdir -p "$CONF_DIR"
+  { echo "$pkg"; [[ -f "$RECENTS" ]] && grep -vxF "$pkg" "$RECENTS"; } | head -n 6 >"$RECENTS.tmp"
+  mv "$RECENTS.tmp" "$RECENTS"
+}
+
+# Builds APP_ITEMS (menu labels) and APP_PKGS (packages), recent apps first.
+build_app_menu() {
+  APP_ITEMS=(); APP_PKGS=()
+  local cache label pkg
+  cache=$(apps_cache)
+  if [[ -f "$RECENTS" ]]; then
+    while IFS= read -r pkg; do
+      label=$(awk -F'\t' -v p="$pkg" '$2==p {print $1; exit}' "$cache")
+      [[ -n "$label" ]] || continue
+      APP_ITEMS+=("★ $label"); APP_PKGS+=("$pkg")
+    done <"$RECENTS"
+  fi
+  # Duplicate labels get their package name added.
+  local dups
+  dups=$(cut -f1 "$cache" | sort -f | uniq -di)
+  while IFS=$'\t' read -r label pkg; do
+    [[ -z "$pkg" ]] && continue
+    if [[ -n "$dups" ]] && grep -qixF "$label" <<<"$dups"; then label="$label ($pkg)"; fi
+    APP_ITEMS+=("$label"); APP_PKGS+=("$pkg")
+  done <"$cache"
+}
+
+pkg_for_item() {
+  local i
+  for i in "${!APP_ITEMS[@]}"; do
+    [[ "${APP_ITEMS[$i]}" == "$1" ]] && { echo "${APP_PKGS[$i]}"; return; }
+  done
+}
+
+# The virtual display's id: scrcpy logs "New display: ... (id=N)".
+find_display_id() {
+  local id
+  id=$(sed -nE 's/.*New display:.*\(id=([0-9]+)\).*/\1/p' "$LOG" | tail -n1)
+  if [[ -z "$id" ]]; then
+    id=$(adb -s "$SERIAL" shell dumpsys display 2>/dev/null | tr -d '\r' |
+      sed -nE 's/.*DisplayInfo\{"scrcpy", displayId ([0-9]+).*/\1/p' | tail -n1)
+  fi
+  echo "$id"
+}
+
+# Open a phone app on the desktop display as a window.
+open_app() {
+  local pkg=$1 display=$2 comp out
+  comp=$(adb -s "$SERIAL" shell cmd package resolve-activity --brief \
+    -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$pkg" 2>/dev/null |
+    tr -d '\r' | tail -n1)
+  [[ "$comp" == */* ]] || comp=""
+  # windowingMode 5 = freeform; 0x10000000|0x08000000 = new task, multiple task
+  # (so an app already open on the phone gets its own window here).
+  if [[ -n "$comp" ]]; then
+    out=$(adb -s "$SERIAL" shell am start --display "$display" --windowingMode 5 -f 0x18000000 -n "$comp" 2>&1)
+  else
+    out=$(adb -s "$SERIAL" shell am start --display "$display" --windowingMode 5 -f 0x18000000 \
+      -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$pkg" 2>&1)
+  fi
+  if grep -qiE '^Error|Exception' <<<"$out"; then
+    info "Couldn't open $pkg:
+$(grep -iE 'Error|Exception' <<<"$out" | head -n 3)"
+    return 1
+  fi
+  remember_app "$pkg"
+}
+
+TIMEOUT_ORIG="$CONF_DIR/screen-timeout.orig"
+
+# Over Wi-Fi the phone isn't charging, so --stay-awake does nothing and the
+# phone would sleep (freezing the desktop) after its normal screen timeout.
+# Lengthen the timeout while the desktop runs; restore it when scrcpy exits.
+keep_awake_while() {
+  local pid=$1 serial=$SERIAL cur
+  restore_timeout
+  cur=$(adb -s "$serial" shell settings get system screen_off_timeout 2>/dev/null | tr -d '\r')
+  [[ "$cur" =~ ^[0-9]+$ ]] || return 0
+  echo "$serial $cur" >"$TIMEOUT_ORIG"
+  adb -s "$serial" shell settings put system screen_off_timeout 1800000 >/dev/null 2>&1  # 30 min
+  (
+    while kill -0 "$pid" 2>/dev/null; do sleep 3; done
+    restore_timeout
+  ) </dev/null >/dev/null 2>&1 &
+}
+
+restore_timeout() {
+  [[ -f "$TIMEOUT_ORIG" ]] || return 0
+  local serial value
+  read -r serial value <"$TIMEOUT_ORIG"
+  adb -s "$serial" shell settings put system screen_off_timeout "$value" >/dev/null 2>&1 &&
+    rm -f "$TIMEOUT_ORIG"
+}
+
+desktop_running() {
+  [[ -f "$STATE" ]] || return 1
+  local pid
+  pid=$(sed -n 's/^PID=//p' "$STATE")
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null && return 0
+  rm -f "$STATE"
+  return 1
+}
+
+load_state() {
+  DESK_PID=$(sed -n 's/^PID=//p' "$STATE")
+  SERIAL=$(sed -n 's/^SERIAL=//p' "$STATE")
+  DESK_DISPLAY=$(sed -n 's/^DISPLAY=//p' "$STATE")
+}
+
+start_desktop() {
+  load_apps || { info "Couldn't read the list of apps from the phone. Is it unlocked and connected?"; return 1; }
+  enable_freeform
+
+  build_app_menu
+  local first pkg
+  first=$(choose "Desktop for your phone: which app should open first? (You can open more from this list while the desktop is running.)" "${APP_ITEMS[@]}")
+  [[ -z "$first" ]] && return 1
+  pkg=$(pkg_for_item "$first")
+
+  local model
+  model=$(device_model "$SERIAL")
+  scrcpy_args "Phone Desktop — ${model:-phone}" "$pkg"
+  write_log_header
+
+  notify "Starting the desktop… Close its window to stop."
+  scrcpy "${ARGS[@]}" >>"$LOG" 2>&1 &
+  DESK_PID=$!
+  keep_awake_while "$DESK_PID"
+
+  # Wait for the display to come up.
+  local i
+  DESK_DISPLAY=""
+  for ((i = 0; i < 40; i++)); do
+    kill -0 "$DESK_PID" 2>/dev/null || break
+    DESK_DISPLAY=$(sed -nE 's/.*New display:.*\(id=([0-9]+)\).*/\1/p' "$LOG" | tail -n1)
+    [[ -n "$DESK_DISPLAY" ]] && break
+    sleep 0.5
+  done
+  if ! kill -0 "$DESK_PID" 2>/dev/null; then
+    wait "$DESK_PID" 2>/dev/null
+    show_failure "The desktop"
+    return 1
+  fi
+  [[ -z "$DESK_DISPLAY" ]] && DESK_DISPLAY=$(find_display_id)
+  if [[ -z "$DESK_DISPLAY" ]]; then
+    info "The desktop window opened, but its display couldn't be found, so the app list can't open more apps. You can still use the app that opened first.
+
+Log: $LOG"
+    wait "$DESK_PID"
+    return 0
+  fi
+
+  remember_app "$pkg"
+  printf 'PID=%s\nSERIAL=%s\nDISPLAY=%s\n' "$DESK_PID" "$SERIAL" "$DESK_DISPLAY" >"$STATE"
+  desktop_launcher
+}
+
+# The app list shown while the desktop runs. Closing it (Cancel) leaves the
+# desktop running; open DeX Display again to get the list back.
+desktop_launcher() {
+  load_state
+  load_apps || return 1
+  local stop="■ Stop desktop" refresh="↻ Refresh app list"
+  while kill -0 "$DESK_PID" 2>/dev/null; do
+    build_app_menu
+    local c=""
+    if ((GUI)); then
+      # Run the dialog in the background so it closes if the desktop does.
+      local tmp osa
+      tmp=$(mktemp)
+      choose "Open an app on the desktop (Cancel hides this list; open $APP_NAME again to get it back):" \
+        "${APP_ITEMS[@]}" "$refresh" "$stop" >"$tmp" &
+      osa=$!
+      while kill -0 "$osa" 2>/dev/null; do
+        if ! kill -0 "$DESK_PID" 2>/dev/null; then
+          pkill -P "$osa" 2>/dev/null; kill "$osa" 2>/dev/null
+          break
+        fi
+        sleep 0.5
+      done
+      wait "$osa" 2>/dev/null
+      c=$(cat "$tmp"); rm -f "$tmp"
+      kill -0 "$DESK_PID" 2>/dev/null || break
+    else
+      c=$(choose "Open an app on the desktop:" "${APP_ITEMS[@]}" "$refresh" "$stop")
+    fi
+    case "$c" in
+      "") return 0 ;;
+      "$stop") stop_desktop; return 0 ;;
+      "$refresh") load_apps refresh ;;
+      *) open_app "$(pkg_for_item "$c")" "$DESK_DISPLAY" ;;
+    esac
+  done
+  rm -f "$STATE"
+}
+
+stop_desktop() {
+  desktop_running || return 0
+  load_state
+  kill "$DESK_PID" 2>/dev/null
+  rm -f "$STATE"
+}
+
+# `dex-display open [package]` — open an app on the running desktop.
+open_cmd() {
+  if ! desktop_running; then
+    echo "The desktop isn't running. Start it with: dex-display start" >&2
+    return 1
+  fi
+  if [[ -n "${1:-}" ]]; then
+    load_state
+    open_app "$1" "$DESK_DISPLAY"
+  else
+    desktop_launcher
+  fi
+}
+
+# ----------------------------------------------------------------- doctor --
+
+doctor() {
+  GUI=0
+  echo "== $APP_NAME doctor =="
+  echo "macOS:    $(sw_vers -productVersion 2>/dev/null || uname -sr) ($(uname -m))"
+  use_bundled_tools || echo "(scrcpy not downloaded yet; open the app to download it)"
+  echo "scrcpy:   $(scrcpy --version 2>/dev/null | head -n1 || true)"
+  echo "adb:      $(adb version 2>/dev/null | head -n1 || echo 'not found')"
+  echo "settings: $CONF"
+  echo
+  echo "Devices:"
+  local s st
+  while IFS=$'\t' read -r s st; do
+    [[ -z "$s" ]] && continue
+    if [[ "$st" == "device" ]]; then
+      echo "  $s  $(device_model "$s")  One UI $(one_ui_version "$s" || true)"
+    else
+      echo "  $s  ($st)"
+    fi
+  done < <(adb_list)
+}
+
+# ------------------------------------------------------------------ main ---
+
+main_menu() {
+  if desktop_running; then
+    desktop_launcher
+    return
+  fi
+  while :; do
+    local c
+    c=$(choose "Use this Mac as a desktop screen for your Galaxy phone." \
+      "Start desktop" \
+      "Pair with the phone over Wi-Fi…" \
+      "Switch a USB-connected phone to Wi-Fi" \
+      "Settings…" \
+      "Quit")
+    case "$c" in
+      "Start desktop") start_dex; return ;;
+      Pair*) ensure_deps && wifi_pair ;;
+      Switch*) ensure_deps && wifi_switch ;;
+      Settings*) settings_menu ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+load_settings
+case "${1:-}" in
+  start) start_dex ;;
+  open) ensure_deps && open_cmd "${2:-}" ;;
+  stop) stop_desktop ;;
+  wifi) ensure_deps && wifi_switch ;;
+  pair) ensure_deps && wifi_pair ;;
+  settings) settings_menu ;;
+  doctor) doctor ;;
+  -h|--help|help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//' ;;
+  "" | -psn_*) main_menu ;;   # -psn_ is passed by older Finder launches
+  *) echo "Unknown command: $1 (try --help)" >&2; exit 2 ;;
+esac
