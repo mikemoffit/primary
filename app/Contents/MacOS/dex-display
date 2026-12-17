@@ -1,0 +1,533 @@
+#!/bin/bash
+# DeX Display — use this Mac as a Samsung DeX screen for a Galaxy phone.
+#
+# How it works: on One UI 8 and later, DeX runs on Android's desktop mode,
+# which can be shown on a *virtual* display. scrcpy (3.0+) can create such a
+# display on the phone and stream it to a window on the Mac, while sending the
+# Mac's keyboard and mouse back. This script wraps that in a small app.
+#
+# Double-click the app for menus, or run it from Terminal:
+#   dex-display                 show the menu (or the terminal menu)
+#   dex-display start           start DeX right away
+#   dex-display wifi            switch a USB-connected phone to Wi-Fi
+#   dex-display pair            pair over Wi-Fi (Wireless debugging)
+#   dex-display settings        change resolution, DPI and other options
+#   dex-display doctor          print what is installed and connected
+
+set -u
+
+# Apps started from Finder get a minimal PATH. Homebrew lives in /usr/local
+# on Intel Macs and /opt/homebrew on Apple silicon.
+export PATH="/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+
+APP_NAME="DeX Display"
+MIN_SCRCPY_MAJOR=3
+CONF_DIR="${DEX_DISPLAY_HOME:-$HOME/Library/Application Support/DeX Display}"
+CONF="$CONF_DIR/settings.conf"
+LOG="$CONF_DIR/last-run.log"
+
+# ---------------------------------------------------------------- settings --
+
+RESOLUTION="1920x1080"
+DPI="160"
+MAX_FPS="60"
+BIT_RATE="16M"
+FULLSCREEN="0"
+SCREEN_OFF="0"
+AUDIO="1"
+UHID_KEYBOARD="0"
+WIFI_ADDR=""
+
+load_settings() {
+  mkdir -p "$CONF_DIR"
+  # The file is written only by save_settings below.
+  # shellcheck disable=SC1090
+  [[ -f "$CONF" ]] && source "$CONF"
+}
+
+save_settings() {
+  mkdir -p "$CONF_DIR"
+  cat >"$CONF" <<EOF
+RESOLUTION="$RESOLUTION"
+DPI="$DPI"
+MAX_FPS="$MAX_FPS"
+BIT_RATE="$BIT_RATE"
+FULLSCREEN="$FULLSCREEN"
+SCREEN_OFF="$SCREEN_OFF"
+AUDIO="$AUDIO"
+UHID_KEYBOARD="$UHID_KEYBOARD"
+WIFI_ADDR="$WIFI_ADDR"
+EOF
+}
+
+# ------------------------------------------------------------------- UI ----
+# GUI mode uses AppleScript dialogs; terminal mode uses plain prompts.
+
+GUI=1
+if [[ -t 0 && -t 1 ]] || ! command -v osascript >/dev/null 2>&1; then GUI=0; fi
+[[ "${DEX_DISPLAY_CLI:-0}" == "1" ]] && GUI=0
+
+as_quote() { # escape a string for an AppleScript literal
+  local s=${1//\\/\\\\}
+  printf '"%s"' "${s//\"/\\\"}"
+}
+
+# info "message" — show a message with an OK button.
+info() {
+  if ((GUI)); then
+    osascript -e "display dialog $(as_quote "$1") with title $(as_quote "$APP_NAME") buttons {\"OK\"} default button 1" >/dev/null 2>&1
+  else
+    printf '\n%s\n' "$1"
+  fi
+}
+
+# ask "message" "Button A" "Button B" ... — prints the chosen button
+# (empty if cancelled). The last button is the default.
+ask() {
+  local msg=$1; shift
+  if ((GUI)); then
+    local buttons="" b
+    for b in "$@"; do buttons+="${buttons:+, }$(as_quote "$b")"; done
+    osascript -e "button returned of (display dialog $(as_quote "$msg") with title $(as_quote "$APP_NAME") buttons {$buttons} default button ${#@})" 2>/dev/null
+  else
+    printf '\n%s\n' "$msg" >&2
+    pick "$@"
+  fi
+}
+
+# choose "prompt" item... — prints the chosen item (empty if cancelled).
+choose() {
+  local prompt=$1; shift
+  if ((GUI)); then
+    local items="" i
+    for i in "$@"; do items+="${items:+, }$(as_quote "$i")"; done
+    local r
+    r=$(osascript -e "choose from list {$items} with title $(as_quote "$APP_NAME") with prompt $(as_quote "$prompt") default items {$(as_quote "$1")}" 2>/dev/null)
+    [[ "$r" == "false" ]] && r=""
+    printf '%s' "$r"
+  else
+    printf '\n%s\n' "$prompt" >&2
+    pick "$@"
+  fi
+}
+
+pick() { # terminal list picker
+  local n=1 i reply
+  for i in "$@"; do printf '  %d) %s\n' "$n" "$i" >&2; n=$((n + 1)); done
+  printf 'Choose [1-%d, Enter to cancel]: ' "$#" >&2
+  read -r reply || return 0
+  [[ "$reply" =~ ^[0-9]+$ ]] && ((reply >= 1 && reply <= $#)) && printf '%s' "${!reply}"
+}
+
+# prompt_text "message" "default" — prints the entered text.
+prompt_text() {
+  if ((GUI)); then
+    osascript -e "text returned of (display dialog $(as_quote "$1") with title $(as_quote "$APP_NAME") default answer $(as_quote "$2"))" 2>/dev/null
+  else
+    local reply
+    printf '\n%s [%s]: ' "$1" "$2" >&2
+    read -r reply || return 0
+    printf '%s' "${reply:-$2}"
+  fi
+}
+
+notify() {
+  if ((GUI)); then
+    osascript -e "display notification $(as_quote "$1") with title $(as_quote "$APP_NAME")" >/dev/null 2>&1
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+# --------------------------------------------------------- dependencies ----
+
+brew_bin() {
+  command -v brew 2>/dev/null && return
+  local b
+  for b in /usr/local/bin/brew /opt/homebrew/bin/brew; do [[ -x $b ]] && { echo "$b"; return; }; done
+}
+
+scrcpy_major() {
+  scrcpy --version 2>/dev/null | head -n1 | sed -nE 's/^scrcpy v?([0-9]+)\..*/\1/p'
+}
+
+# Opens Terminal so the user can watch (and answer) the install.
+run_in_terminal() {
+  if ((GUI)); then
+    osascript -e "tell application \"Terminal\"
+      activate
+      do script $(as_quote "$1")
+    end tell" >/dev/null
+  else
+    bash -c "$1"
+  fi
+}
+
+ensure_deps() {
+  local missing=() major
+  command -v scrcpy >/dev/null 2>&1 || missing+=(scrcpy)
+  command -v adb >/dev/null 2>&1 || missing+=(android-platform-tools)
+
+  if ((${#missing[@]} == 0)); then
+    major=$(scrcpy_major)
+    if [[ -n "$major" ]] && ((major < MIN_SCRCPY_MAJOR)); then
+      local brew
+      brew=$(brew_bin)
+      if [[ -n "$brew" ]] && [[ "$(ask "Your scrcpy is too old (version $major). DeX needs scrcpy 3.0 or later.
+
+Update it with Homebrew now?" "Not now" "Update")" == "Update" ]]; then
+        run_in_terminal "$brew upgrade scrcpy && echo && echo 'Done. You can close this window and open $APP_NAME again.'"
+        ((GUI)) || return 0
+      fi
+      return 1
+    fi
+    return 0
+  fi
+
+  local brew
+  brew=$(brew_bin)
+  if [[ -z "$brew" ]]; then
+    if [[ "$(ask "$APP_NAME needs two free tools: scrcpy and Android platform tools (adb).
+
+The easiest way to get them is Homebrew. Install Homebrew first (copy the command from brew.sh into Terminal), then open $APP_NAME again." "Cancel" "Open brew.sh")" == "Open brew.sh" ]]; then
+      open "https://brew.sh"
+    fi
+    return 1
+  fi
+
+  if [[ "$(ask "$APP_NAME needs: ${missing[*]}.
+
+Install with Homebrew now? A Terminal window will open and show progress." "Cancel" "Install")" == "Install" ]]; then
+    run_in_terminal "$brew install ${missing[*]} && echo && echo 'Done. You can close this window and open $APP_NAME again.'"
+    ((GUI)) || { command -v scrcpy >/dev/null && command -v adb >/dev/null && return 0; }
+  fi
+  return 1
+}
+
+# --------------------------------------------------------------- device ----
+
+# Lines of "serial<TAB>state" from adb.
+adb_list() { adb devices 2>/dev/null | awk 'NR>1 && NF>=2 {print $1 "\t" $2}'; }
+
+device_model() { adb -s "$1" shell getprop ro.product.model 2>/dev/null | tr -d '\r'; }
+
+one_ui_version() {
+  # ro.build.version.oneui: e.g. 80000 for One UI 8.0. Empty on non-Samsung.
+  local v
+  v=$(adb -s "$1" shell getprop ro.build.version.oneui 2>/dev/null | tr -d '\r')
+  [[ "$v" =~ ^[0-9]+$ ]] && echo $((v / 10000))
+}
+
+try_saved_wifi() {
+  [[ -n "$WIFI_ADDR" ]] || return 1
+  adb connect "$WIFI_ADDR" >/dev/null 2>&1
+  sleep 1
+  adb_list | grep -q "^$WIFI_ADDR	device$"
+}
+
+# Sets SERIAL to a ready device, or returns 1.
+pick_device() {
+  SERIAL=""
+  local tries=0
+  while :; do
+    local ready unauthorized
+    ready=$(adb_list | awk -F'\t' '$2=="device" {print $1}')
+    unauthorized=$(adb_list | awk -F'\t' '$2=="unauthorized" {print $1}')
+
+    if [[ -z "$ready" && $tries -eq 0 ]] && try_saved_wifi; then
+      continue
+    fi
+    tries=$((tries + 1))
+
+    if [[ -n "$ready" ]]; then
+      local count
+      count=$(printf '%s\n' "$ready" | wc -l | tr -d ' ')
+      if ((count == 1)); then
+        SERIAL=$ready
+      else
+        local items=() s
+        while IFS= read -r s; do items+=("$(device_model "$s") — $s"); done <<<"$ready"
+        local choice
+        choice=$(choose "More than one phone is connected. Which one?" "${items[@]}")
+        [[ -z "$choice" ]] && return 1
+        SERIAL=${choice##* — }
+      fi
+      return 0
+    fi
+
+    local r
+    if [[ -n "$unauthorized" ]]; then
+      r=$(ask "Your phone is connected but hasn't allowed this Mac yet.
+
+Unlock the phone and tap Allow on the \"Allow USB debugging?\" prompt (tick \"Always allow from this computer\"). Then press Retry." "Cancel" "Retry")
+    else
+      r=$(ask "No phone found.
+
+1. On the phone: Settings › About phone › Software information › tap Build number 7 times to enable Developer options.
+2. Settings › Developer options › turn on USB debugging.
+3. Connect the phone to this Mac with a USB cable and tap Allow.
+
+Already set up for Wi-Fi? Choose Pair over Wi-Fi." "Cancel" "Pair over Wi-Fi" "Retry")
+      [[ "$r" == "Pair over Wi-Fi" ]] && { wifi_pair || true; continue; }
+    fi
+    [[ "$r" == "Retry" ]] || return 1
+  done
+}
+
+check_one_ui() {
+  local v
+  v=$(one_ui_version "$SERIAL")
+  if [[ -z "$v" ]]; then
+    [[ "$(ask "This doesn't look like a Samsung Galaxy phone, so DeX won't be available. You'll get Android's own desktop mode where the phone supports it, or a blank screen where it doesn't.
+
+Continue anyway?" "Cancel" "Continue")" == "Continue" ]]
+  elif ((v < 8)); then
+    [[ "$(ask "This phone runs One UI $v. DeX on a computer needs One UI 8 or later (older versions only show DeX on a real monitor), so the window will probably stay blank.
+
+Update the phone under Settings › Software update. Continue anyway?" "Cancel" "Continue")" == "Continue" ]]
+  fi
+}
+
+# --------------------------------------------------------------- Wi-Fi -----
+
+phone_ip() {
+  adb -s "$1" shell ip -f inet addr show wlan0 2>/dev/null | tr -d '\r' |
+    awk '/inet / {sub(/\/.*/, "", $2); print $2; exit}'
+}
+
+# Switch a USB-connected phone to adb over Wi-Fi (port 5555).
+wifi_switch() {
+  pick_device || return 1
+  if [[ "$SERIAL" == *:* ]]; then
+    info "This phone is already connected over Wi-Fi ($SERIAL)."
+    return 0
+  fi
+  local ip
+  ip=$(phone_ip "$SERIAL")
+  if [[ -z "$ip" ]]; then
+    info "Couldn't find the phone's Wi-Fi address. Make sure Wi-Fi is on and the phone is on the same network as this Mac."
+    return 1
+  fi
+  adb -s "$SERIAL" tcpip 5555 >/dev/null 2>&1
+  sleep 2
+  if adb connect "$ip:5555" 2>&1 | grep -q "connected"; then
+    WIFI_ADDR="$ip:5555"
+    save_settings
+    info "Connected over Wi-Fi at $WIFI_ADDR. You can unplug the cable.
+
+$APP_NAME will reconnect to this address next time. If the phone restarts, plug it in and switch to Wi-Fi again."
+  else
+    info "Couldn't connect to $ip:5555. Check that the phone and Mac are on the same Wi-Fi network."
+    return 1
+  fi
+}
+
+# Pair with Android 11+ Wireless debugging (no cable needed).
+wifi_pair() {
+  info "On the phone: Settings › Developer options › Wireless debugging › turn it on, then tap \"Pair device with pairing code\".
+
+Keep that screen open; you'll need the IP address, port and code it shows."
+  local pair_addr code
+  pair_addr=$(prompt_text "Pairing IP address and port (as shown under the code, e.g. 192.168.1.20:37123):" "")
+  [[ -z "$pair_addr" ]] && return 1
+  code=$(prompt_text "Six-digit Wi-Fi pairing code:" "")
+  [[ -z "$code" ]] && return 1
+  if ! adb pair "$pair_addr" "$code" 2>&1 | grep -qi "success"; then
+    info "Pairing failed. Check the address and code and try again (the code changes each time you open the pairing screen)."
+    return 1
+  fi
+  local conn_addr
+  conn_addr=$(prompt_text "Paired! Now enter the IP address and port shown at the top of the Wireless debugging screen (a different port than for pairing):" "${pair_addr%:*}:")
+  [[ -z "$conn_addr" ]] && return 1
+  if adb connect "$conn_addr" 2>&1 | grep -q "connected"; then
+    WIFI_ADDR="$conn_addr"
+    save_settings
+    notify "Connected to $conn_addr over Wi-Fi."
+  else
+    info "Couldn't connect to $conn_addr."
+    return 1
+  fi
+}
+
+# ------------------------------------------------------------- settings ----
+
+mac_resolution() {
+  # Points (not pixels) of the main screen, e.g. 1440x900 on a 13" MacBook.
+  system_profiler SPDisplaysDataType 2>/dev/null |
+    awk -F': ' '/UI Looks like|Resolution/ {print $2; exit}' |
+    sed -nE 's/^([0-9]+) x ([0-9]+).*/\1x\2/p'
+}
+
+onoff() { [[ "$1" == "1" ]] && echo On || echo Off; }
+
+settings_menu() {
+  while :; do
+    local c
+    c=$(choose "Settings" \
+      "Resolution: $RESOLUTION" \
+      "Text and icon size (DPI): $DPI" \
+      "Frame rate: $MAX_FPS fps" \
+      "Video quality (bit rate): $BIT_RATE" \
+      "Full screen: $(onoff "$FULLSCREEN")" \
+      "Turn phone screen off while in DeX: $(onoff "$SCREEN_OFF")" \
+      "Play phone audio on Mac: $(onoff "$AUDIO")" \
+      "Physical keyboard mode (UHID): $(onoff "$UHID_KEYBOARD")" \
+      "Forget saved Wi-Fi phone${WIFI_ADDR:+ ($WIFI_ADDR)}" \
+      "Done")
+    case "$c" in
+      Resolution*)
+        local mac r
+        mac=$(mac_resolution)
+        r=$(choose "DeX resolution (the window can still be resized):" \
+          "1920x1080" "1680x1050" "1440x900" "2560x1440" "2560x1600" "1280x800" \
+          ${mac:+"$mac (this Mac's screen)"} "Custom…")
+        if [[ "$r" == "Custom…" ]]; then
+          r=$(prompt_text "Resolution as WIDTHxHEIGHT:" "$RESOLUTION")
+        fi
+        r=${r%% *}
+        [[ "$r" =~ ^[0-9]{3,4}x[0-9]{3,4}$ ]] && RESOLUTION=$r
+        ;;
+      Text*)
+        local d
+        d=$(choose "Lower = smaller text and more room. 160 suits most MacBook screens." \
+          "120" "140" "160" "190" "220" "260")
+        [[ -n "$d" ]] && DPI=$d
+        ;;
+      Frame*)
+        local f
+        f=$(choose "Frame rate:" "60" "30")
+        [[ -n "$f" ]] && MAX_FPS=$f
+        ;;
+      Video*)
+        local b
+        b=$(choose "Higher looks sharper; lower is smoother over a weak Wi-Fi connection." \
+          "8M" "16M" "24M" "32M")
+        [[ -n "$b" ]] && BIT_RATE=$b
+        ;;
+      Full*) FULLSCREEN=$((1 - FULLSCREEN)) ;;
+      Turn*) SCREEN_OFF=$((1 - SCREEN_OFF)) ;;
+      Play*) AUDIO=$((1 - AUDIO)) ;;
+      Physical*) UHID_KEYBOARD=$((1 - UHID_KEYBOARD)) ;;
+      Forget*) WIFI_ADDR="" ;;
+      *) save_settings; return 0 ;;
+    esac
+    save_settings
+  done
+}
+
+# ---------------------------------------------------------------- start ----
+
+scrcpy_args() {
+  local model=$1
+  ARGS=(
+    --serial="$SERIAL"
+    --new-display="$RESOLUTION/$DPI"
+    --no-vd-destroy-content            # apps move back to the phone on exit
+    --max-fps="$MAX_FPS"
+    --video-bit-rate="$BIT_RATE"
+    --window-title="Samsung DeX — ${model:-phone}"
+    --stay-awake
+  )
+  ((FULLSCREEN)) && ARGS+=(--fullscreen)
+  ((SCREEN_OFF)) && ARGS+=(--turn-screen-off)
+  ((AUDIO)) || ARGS+=(--no-audio)
+  ((UHID_KEYBOARD)) && ARGS+=(--keyboard=uhid)
+  return 0
+}
+
+start_dex() {
+  ensure_deps || return 1
+  pick_device || return 1
+  check_one_ui || return 1
+
+  local model
+  model=$(device_model "$SERIAL")
+  scrcpy_args "$model"
+
+  mkdir -p "$CONF_DIR"
+  {
+    echo "# $(date)"
+    printf 'scrcpy'; printf ' %q' "${ARGS[@]}"; echo
+  } >"$LOG"
+
+  notify "Starting DeX on ${model:-your phone}… Close the window to stop."
+  local started=$SECONDS
+  scrcpy "${ARGS[@]}" >>"$LOG" 2>&1
+  local status=$?
+
+  # A quick non-zero exit means it never really started: show why.
+  if ((status != 0 && SECONDS - started < 15)); then
+    local tail_log hint=""
+    tail_log=$(grep -iE 'error|warn|exception' "$LOG" | tail -n 6)
+    [[ -z "$tail_log" ]] && tail_log=$(tail -n 6 "$LOG")
+    if grep -qi "new-display\|virtual display" "$LOG"; then
+      hint="
+
+This usually means the phone's Android version can't create a virtual display (Android 10 or later is needed, One UI 8+ for DeX)."
+    fi
+    info "DeX couldn't start.$hint
+
+Details:
+$tail_log
+
+Full log: $LOG"
+    return 1
+  fi
+  return 0
+}
+
+# ----------------------------------------------------------------- doctor --
+
+doctor() {
+  GUI=0
+  echo "== $APP_NAME doctor =="
+  echo "macOS:    $(sw_vers -productVersion 2>/dev/null || uname -sr) ($(uname -m))"
+  echo "brew:     $(brew_bin || echo 'not found')"
+  echo "scrcpy:   $(scrcpy --version 2>/dev/null | head -n1 || true)"
+  echo "adb:      $(adb version 2>/dev/null | head -n1 || echo 'not found')"
+  echo "settings: $CONF"
+  echo
+  echo "Devices:"
+  local s st
+  while IFS=$'\t' read -r s st; do
+    [[ -z "$s" ]] && continue
+    if [[ "$st" == "device" ]]; then
+      echo "  $s  $(device_model "$s")  One UI $(one_ui_version "$s" || true)"
+    else
+      echo "  $s  ($st)"
+    fi
+  done < <(adb_list)
+}
+
+# ------------------------------------------------------------------ main ---
+
+main_menu() {
+  while :; do
+    local c
+    c=$(choose "Use this Mac as a DeX display for your Galaxy phone." \
+      "Start DeX" \
+      "Switch phone to Wi-Fi (then unplug)" \
+      "Pair over Wi-Fi (no cable)…" \
+      "Settings…" \
+      "Quit")
+    case "$c" in
+      "Start DeX") start_dex; return ;;
+      Switch*) ensure_deps && wifi_switch ;;
+      Pair*) ensure_deps && wifi_pair ;;
+      Settings*) settings_menu ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+load_settings
+case "${1:-}" in
+  start) start_dex ;;
+  wifi) ensure_deps && wifi_switch ;;
+  pair) ensure_deps && wifi_pair ;;
+  settings) settings_menu ;;
+  doctor) doctor ;;
+  -h|--help|help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+  "" | -psn_*) main_menu ;;   # -psn_ is passed by older Finder launches
+  *) echo "Unknown command: $1 (try --help)" >&2; exit 2 ;;
+esac
