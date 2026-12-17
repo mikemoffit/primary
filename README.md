@@ -20,20 +20,19 @@ Nothing is installed on the phone. The connection stays on your local Wi-Fi.
 ## Requirements
 
 - A Galaxy phone with Android 10 or later, on the **same Wi-Fi network** as the Mac.
-- A Mac running macOS 10.15 or later.
-- [Homebrew](https://brew.sh). The app uses it to install `scrcpy` (3.0 or later; use the newest version) and `adb`.
+- A Mac (Intel or Apple silicon) running macOS 10.13 or later.
+
+Nothing else is needed. On first run, the app downloads [scrcpy](https://github.com/Genymobile/scrcpy) (about 14 MB, which includes adb) from scrcpy's official releases. It checks the download's checksum, then keeps it in `~/Library/Application Support/DeX Display`. No Homebrew or Terminal is needed.
 
 ## Install
 
-In Terminal on the Mac:
+1. On the Mac, download the repository as a ZIP. On GitHub, use **Code › Download ZIP** on this branch, or open `https://github.com/mikemoffit/primary/archive/refs/heads/<branch>.zip`. The ZIP unzips into your Downloads folder.
+2. In the unzipped folder, drag **DeX Display.app** into **Applications**.
+3. The first time, open the app with a right-click (or Control-click) › **Open**, then **Open** again. On macOS 15 Sequoia and later, double-click it once, then go to System Settings › Privacy & Security, click **Open Anyway** next to "DeX Display", and confirm. After that, it opens normally.
 
-```bash
-git clone <this repo> dex-display
-cd dex-display
-./scripts/install.sh
-```
+macOS may ask to let DeX Display control "System Events" or show notifications. Allow both, because the app's menus use them.
 
-This puts **DeX Display.app** in Applications and adds a `dex-display` command. If `scrcpy` or `adb` is missing, it offers to install them.
+If you prefer Terminal, `./scripts/install.sh` does the same install and adds a `dex-display` command.
 
 ## Set up the phone (once, no cable)
 
@@ -82,9 +81,9 @@ Resolution, text and icon size (DPI), frame rate, picture quality, full screen, 
 ## Project layout
 
 ```
-app/Contents/                    the .app bundle (Info.plist, icon, main script)
-app/Contents/MacOS/dex-display   all of the app's logic (bash + AppleScript dialogs)
-scripts/install.sh               build into dist/ and install to /Applications
+DeX Display.app/                 the app itself (Info.plist, icon, main script)
+DeX Display.app/Contents/MacOS/dex-display   all of the app's logic (bash + AppleScript dialogs)
+scripts/install.sh               optional Terminal install; --dist builds a zip
 scripts/make-icon.py             regenerates the icon (needs Pillow)
 ```
 

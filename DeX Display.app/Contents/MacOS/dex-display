@@ -21,12 +21,10 @@
 
 set -u
 
-# Apps started from Finder get a minimal PATH. Homebrew lives in /usr/local
-# on Intel Macs and /opt/homebrew on Apple silicon.
-export PATH="/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+# Apps started from Finder get a minimal PATH.
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
 APP_NAME="DeX Display"
-MIN_SCRCPY_MAJOR=3
 CONF_DIR="${DEX_DISPLAY_HOME:-$HOME/Library/Application Support/DeX Display}"
 CONF="$CONF_DIR/settings.conf"
 LOG="$CONF_DIR/last-run.log"
@@ -151,68 +149,76 @@ notify() {
 }
 
 # --------------------------------------------------------- dependencies ----
+# The app downloads scrcpy's official static macOS build (which includes adb)
+# into Application Support on first run: no Homebrew or Terminal needed.
 
-brew_bin() {
-  command -v brew 2>/dev/null && return
-  local b
-  for b in /usr/local/bin/brew /opt/homebrew/bin/brew; do [[ -x $b ]] && { echo "$b"; return; }; done
-}
+SCRCPY_VERSION="v5.1"
+# shellcheck disable=SC2034  # read indirectly in download_tools
+SCRCPY_SHA256_x86_64="54a6b3184c72d6fb1a0dda7cb1f38cc6c83ea76f1d8d5ff221fe1a6870a2af93"
+# shellcheck disable=SC2034
+SCRCPY_SHA256_aarch64="7b7a3323ab4936bcfee60b4312c58406a8367339f528f5d3a0b871798a8eaa26"
+TOOLS_DIR="$CONF_DIR/scrcpy-$SCRCPY_VERSION"
 
-scrcpy_major() {
-  scrcpy --version 2>/dev/null | head -n1 | sed -nE 's/^scrcpy v?([0-9]+)\..*/\1/p'
-}
-
-# Opens Terminal so the user can watch (and answer) the install.
-run_in_terminal() {
-  if ((GUI)); then
-    osascript -e "tell application \"Terminal\"
-      activate
-      do script $(as_quote "$1")
-    end tell" >/dev/null
-  else
-    bash -c "$1"
+use_bundled_tools() {
+  if [[ -x "$TOOLS_DIR/scrcpy" && -x "$TOOLS_DIR/adb" ]]; then
+    export PATH="$TOOLS_DIR:$PATH"
+    export ADB="$TOOLS_DIR/adb"
+    return 0
   fi
+  return 1
+}
+
+mac_arch() {
+  # Apple silicon reports arm64 (even under Rosetta, hw.optional.arm64 is 1).
+  if [[ "$(uname -m)" == "arm64" || "$(sysctl -n hw.optional.arm64 2>/dev/null)" == "1" ]]; then
+    echo aarch64
+  else
+    echo x86_64
+  fi
+}
+
+sha256_of() {
+  if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1"; else sha256sum "$1"; fi | awk '{print $1}'
+}
+
+download_tools() {
+  local arch url sum_var expected tmp
+  arch=$(mac_arch)
+  url="https://github.com/Genymobile/scrcpy/releases/download/$SCRCPY_VERSION/scrcpy-macos-$arch-$SCRCPY_VERSION.tar.gz"
+  sum_var="SCRCPY_SHA256_$arch"
+  expected=${!sum_var}
+
+  mkdir -p "$CONF_DIR"
+  tmp=$(mktemp -d "$CONF_DIR/download.XXXXXX")
+  notify "Downloading scrcpy (about 14 MB)…"
+  if ! curl -fsSL --retry 3 -o "$tmp/scrcpy.tar.gz" "$url"; then
+    rm -rf "$tmp"
+    info "Couldn't download scrcpy. Check this Mac's internet connection and try again.
+
+($url)"
+    return 1
+  fi
+  if [[ "$(sha256_of "$tmp/scrcpy.tar.gz")" != "$expected" ]]; then
+    rm -rf "$tmp"
+    info "The scrcpy download didn't match its published checksum, so it wasn't installed. Try again later."
+    return 1
+  fi
+  tar -xzf "$tmp/scrcpy.tar.gz" -C "$tmp" &&
+    rm -rf "$TOOLS_DIR" &&
+    mv "$tmp/scrcpy-macos-$arch-$SCRCPY_VERSION" "$TOOLS_DIR"
+  rm -rf "$tmp"
+  # Old versions are no longer needed.
+  find "$CONF_DIR" -maxdepth 1 -type d -name 'scrcpy-v*' ! -path "$TOOLS_DIR" -exec rm -rf {} + 2>/dev/null
+  use_bundled_tools || { info "Couldn't unpack scrcpy into $TOOLS_DIR."; return 1; }
+  notify "scrcpy is ready."
 }
 
 ensure_deps() {
-  local missing=() major
-  command -v scrcpy >/dev/null 2>&1 || missing+=(scrcpy)
-  command -v adb >/dev/null 2>&1 || missing+=(android-platform-tools)
+  use_bundled_tools && return 0
+  [[ "$(ask "$APP_NAME needs scrcpy, a free open-source tool that shows the phone's screen on the Mac. It also includes adb, which talks to the phone.
 
-  if ((${#missing[@]} == 0)); then
-    major=$(scrcpy_major)
-    if [[ -n "$major" ]] && ((major < MIN_SCRCPY_MAJOR)); then
-      local brew
-      brew=$(brew_bin)
-      if [[ -n "$brew" ]] && [[ "$(ask "Your scrcpy is too old (version $major). DeX needs scrcpy 3.0 or later.
-
-Update it with Homebrew now?" "Not now" "Update")" == "Update" ]]; then
-        run_in_terminal "$brew upgrade scrcpy && echo && echo 'Done. You can close this window and open $APP_NAME again.'"
-        ((GUI)) || return 0
-      fi
-      return 1
-    fi
-    return 0
-  fi
-
-  local brew
-  brew=$(brew_bin)
-  if [[ -z "$brew" ]]; then
-    if [[ "$(ask "$APP_NAME needs two free tools: scrcpy and Android platform tools (adb).
-
-The easiest way to get them is Homebrew. Install Homebrew first (copy the command from brew.sh into Terminal), then open $APP_NAME again." "Cancel" "Open brew.sh")" == "Open brew.sh" ]]; then
-      open "https://brew.sh"
-    fi
-    return 1
-  fi
-
-  if [[ "$(ask "$APP_NAME needs: ${missing[*]}.
-
-Install with Homebrew now? A Terminal window will open and show progress." "Cancel" "Install")" == "Install" ]]; then
-    run_in_terminal "$brew install ${missing[*]} && echo && echo 'Done. You can close this window and open $APP_NAME again.'"
-    ((GUI)) || { command -v scrcpy >/dev/null && command -v adb >/dev/null && return 0; }
-  fi
-  return 1
+Download it now? (about 14 MB, from scrcpy's official GitHub releases)" "Cancel" "Download")" == "Download" ]] || return 1
+  download_tools
 }
 
 # --------------------------------------------------------------- device ----
@@ -232,7 +238,8 @@ one_ui_version() {
 # Addresses of phones advertising Wireless debugging on this network
 # (Wireless debugging picks a new port each time it is turned on).
 mdns_addrs() {
-  adb mdns services 2>/dev/null | tr -d '' |
+  adb mdns services 2>/dev/null | tr -d '
+' |
     awk '/_adb-tls-connect/ {for (i = 1; i <= NF; i++) if ($i ~ /^[0-9.]+:[0-9]+$/) print $i}'
 }
 
@@ -513,7 +520,7 @@ This usually means the phone can't create a virtual display (Android 10 or later
   elif grep -qiE "unknown option|unrecognized option" "$LOG"; then
     hint="
 
-Your scrcpy may be too old. Update it with: brew upgrade scrcpy"
+Your scrcpy may be out of date. Delete the folder $TOOLS_DIR and open $APP_NAME again to download it fresh."
   fi
   info "$what couldn't start.$hint
 
@@ -825,7 +832,7 @@ doctor() {
   GUI=0
   echo "== $APP_NAME doctor =="
   echo "macOS:    $(sw_vers -productVersion 2>/dev/null || uname -sr) ($(uname -m))"
-  echo "brew:     $(brew_bin || echo 'not found')"
+  use_bundled_tools || echo "(scrcpy not downloaded yet; open the app to download it)"
   echo "scrcpy:   $(scrcpy --version 2>/dev/null | head -n1 || true)"
   echo "adb:      $(adb version 2>/dev/null | head -n1 || echo 'not found')"
   echo "settings: $CONF"

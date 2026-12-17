@@ -11,7 +11,7 @@ import struct
 from PIL import Image, ImageDraw
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-OUT = ROOT / "app" / "Contents" / "Resources" / "AppIcon.icns"
+OUT = ROOT / "DeX Display.app" / "Contents" / "Resources" / "AppIcon.icns"
 
 
 def draw(size: int) -> Image.Image:
